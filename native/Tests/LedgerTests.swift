@@ -100,5 +100,96 @@ import Foundation
             precondition(Days.fromPicker(selection, using: local) == date(30))
         }
         print("✓ Date pickers preserve the same calendar day across negative and positive time zones.")
+
+        for metric in Metric.allCases {
+            let anchor = metric == .cycle ? date(24) : today
+            for reason in metric.options {
+                precondition(AIUnderstanding.lookup(metric, anchor, reason.example) != nil, "No Claude result for the \(metric) example chip \(reason)")
+            }
+        }
+        for ai in AIUnderstanding.pregenerated {
+            precondition(before.on(ai.metric, ai.anchor) != nil, "Claude result points at a record that does not exist")
+            var filled = Draft(metric: ai.metric, anchor: ai.anchor, note: ai.note, start: ai.anchor, end: ai.anchor)
+            precondition(filled.applyUnderstanding() && filled.possibleError == nil, "Claude's dates must include the record")
+            precondition(!filled.applyUnderstanding(), "A suggestion applies once per explanation")
+        }
+        var suggested = Draft(metric: .sleep, anchor: today, note: Reason.deadline.example, start: today, end: today)
+        suggested.applyUnderstanding()
+        precondition(suggested.reason == .deadline && suggested.mode == .exclude && suggested.start == date(26) && suggested.end == date(30))
+        precondition(before.adding(suggested).totals(.sleep, in: month) == newMonth, "The demo’s 8 → 4 holds with Claude’s dates")
+        var adjusted = suggested
+        adjusted.end = date(31)
+        precondition(!adjusted.applyUnderstanding() && adjusted.end == date(31), "Going back must not overwrite the person’s edits")
+        var typed = suggested
+        typed.note = "Something typed live that was never sent to Claude."
+        precondition(typed.understanding == nil && !typed.applyUnderstanding())
+        precondition(AIUnderstanding.lookup(.sleep, date(30), Reason.deadline.example) == nil, "A result only applies to the record it was generated for")
+        var editingSaved = suggested
+        editingSaved.editing = true
+        editingSaved.aiNote = nil
+        precondition(!editingSaved.applyUnderstanding(), "Editing a saved adjustment keeps its own values")
+        print("✓ Every example chip has a pre-generated Claude result; suggestions pre-fill once, include the record, and keep the demo’s 8 → 4.")
+
+        for ai in AIUnderstanding.pregenerated {
+            precondition((ai.followUp == nil) == ai.options.isEmpty, "A follow-up question comes with Claude's replies, and only then")
+            for reply in ai.options {
+                var answered = Draft(metric: ai.metric, anchor: ai.anchor, note: ai.note, start: ai.anchor, end: ai.anchor)
+                answered.applyUnderstanding()
+                precondition(answered.openQuestion == ai.followUp)
+                answered.choose(reply)
+                precondition(answered.chosenAnswer == reply && answered.openQuestion == nil && answered.claudeSummary == reply.summary)
+                precondition(answered.reason == reply.reason && answered.mode == reply.mode && answered.start == reply.start && answered.end == reply.end)
+                precondition(answered.possibleError == nil, "Claude's updated dates must still include the record")
+                answered.reopenQuestion()
+                precondition(answered.openQuestion == ai.followUp && answered.start == reply.start, "Reopening keeps values until a new reply")
+            }
+        }
+        let routine = AIUnderstanding.lookup(.cycle, date(24), Reason.routine.example)!
+        var leaveOut = Draft(metric: .cycle, anchor: date(24), note: routine.note, start: date(24), end: date(24))
+        leaveOut.applyUnderstanding()
+        leaveOut.choose(routine.options.first { $0.label == "Leave it out" }!)
+        var novemberCycle = before.adding(leaveOut)
+        novemberCycle.state.day = Days.make(2026, 11, 15)
+        precondition(novemberCycle.excluded(novemberCycle.on(.cycle, date(24))!), "The chosen cycle is set aside")
+        precondition(!novemberCycle.excluded(novemberCycle.on(.cycle, Days.make(2026, 11, 13))!), "“This cycle only” leaves the next cycle counted")
+        var skipped = leaveOut
+        skipped.reopenQuestion(); skipped.skipQuestion()
+        precondition(skipped.openQuestion == nil && skipped.chosenAnswer == nil && skipped.start == date(24))
+        var reworded = skipped
+        reworded.note = Reason.stress.example
+        precondition(reworded.chosenAnswer == nil && reworded.openQuestion == nil, "A reply never carries over to new wording before it is read")
+        reworded.applyUnderstanding()
+        precondition(reworded.reason == .stress && reworded.aiSkipped == nil && reworded.openQuestion != nil)
+        let legacy = #"{"id":"6B1C2A4E-0000-4000-8000-000000000001","metric":"sleep","anchor":0,"mode":"exclude","note":"","start":0,"keepNote":false,"pause":false,"askAgain":true,"dismissedRecurring":false,"editing":false}"#
+        precondition((try? JSONDecoder().decode(Draft.self, from: Data(legacy.utf8))) != nil, "Drafts saved by the earlier build still load")
+        print("✓ Each of Claude's replies updates the reading and dates, keeps the record in range, and leaves the next cycle counted.")
+
+        // Ask Attune: every metric has Claude answers with no adjustments and after each example chip's suggestion.
+        for metric in Metric.allCases {
+            var states = [before]
+            let anchor = before.records(metric).last { $0.unusual }!.day
+            for reason in metric.options {
+                var chip = Draft(metric: metric, anchor: anchor, start: anchor)
+                chip.note = reason.example
+                precondition(chip.applyUnderstanding())
+                states.append(before.adding(chip))
+            }
+            for state in states {
+                for question in AskAnswer.questions.indices {
+                    precondition(AskAnswer.lookup(state, metric, question) != nil, "Ask answer for \(metric) \(AskAnswer.signature(state, metric)) Q\(question)")
+                }
+            }
+        }
+        precondition(AskAnswer.lookup(before.adding(work), .sleep, 1)!.text.contains("26 nights"), "The demo adjustment gets its own answer")
+        var nextDay = before
+        nextDay.state.day = date(30)
+        precondition(AskAnswer.lookup(nextDay, .sleep, 0) == nil, "Another day falls back to rule-based text")
+        precondition(AskAnswer.lookup(before.adding(travel), .sleep, 0) == nil, "Hand-picked dates fall back to rule-based text")
+        precondition(AskAnswer.pregenerated.allSatisfy { !$0.text.contains("·") })
+        precondition(AskAnswer.match("Why was my sleep so low this week?") == (.sleep, 0))
+        precondition(AskAnswer.match("How did the deadline change my average?") == (nil, 1))
+        precondition(AskAnswer.match("What should I do about my steps?") == (.activity, 2))
+        precondition(AskAnswer.match("Is my period late?") == (.cycle, nil))
+        print("✓ Ask Attune has Claude answers for every metric before and after each example suggestion, and falls back otherwise.")
     }
 }

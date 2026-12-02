@@ -80,25 +80,29 @@ final class AppStore: ObservableObject {
     func reset() { state = DemoState() }
 }
 
+extension Color {
+    init(hex: UInt32) {
+        self.init(red: Double((hex >> 16) & 0xFF) / 255, green: Double((hex >> 8) & 0xFF) / 255, blue: Double(hex & 0xFF) / 255)
+    }
+}
+
 enum Theme {
-    static let ink = Color(red: 0.09, green: 0.15, blue: 0.23)
-    static let slate = Color(red: 0.30, green: 0.37, blue: 0.46)
-    static let blue = Color(red: 0.18, green: 0.32, blue: 0.49)
-    static let mist = Color(red: 0.92, green: 0.95, blue: 0.98)
-    static let canvas = Color(red: 0.955, green: 0.968, blue: 0.980)
-    static let edge = Color(red: 0.86, green: 0.90, blue: 0.94)
-    static let quiet = Color(red: 0.91, green: 0.928, blue: 0.95)
+    static let ink = Color(hex: 0x12302F)
+    static let slate = Color(hex: 0x4F6664)
+    static let blue = Color(hex: 0x0E7C7B)
+    static let mist = Color(hex: 0xE3F2F0)
+    static let canvas = Color(hex: 0xF5F8F7)
+    static let edge = Color(hex: 0xD5E4E1)
+    static let quiet = Color(hex: 0xE7EEEC)
     static let green = Color(red: 0.12, green: 0.37, blue: 0.32)
     static let gold = Color(red: 0.52, green: 0.31, blue: 0.07)
-    static let tierFills = [quiet, Color(red: 0.76, green: 0.85, blue: 0.94),
-                            Color(red: 0.53, green: 0.69, blue: 0.84),
-                            Color(red: 0.25, green: 0.43, blue: 0.60), blue]
+    static let tierFills = [quiet, Color(hex: 0xC2E5E0), Color(hex: 0x86CBC2), Color(hex: 0x3A9A90), blue]
     static let tierLabels = ["0", "1", "2–3", "4–6", "7+"]
     static func metric(_ metric: Metric) -> Color {
         switch metric {
-        case .sleep: Color(red: 0.31, green: 0.27, blue: 0.64)
-        case .activity: Color(red: 0.59, green: 0.31, blue: 0.10)
-        case .cycle: Color(red: 0.59, green: 0.22, blue: 0.39)
+        case .sleep: Color(hex: 0x4F5BC4)
+        case .activity: Color(hex: 0xC96F1E)
+        case .cycle: Color(hex: 0xC2456B)
         }
     }
 }
@@ -110,7 +114,7 @@ struct Card<Content: View>: View {
         self.padding = padding; self.content = content()
     }
     var body: some View {
-        content
+        VStack(alignment: .leading, spacing: 10) { content }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(padding)
             .background(.white, in: RoundedRectangle(cornerRadius: 17))
@@ -121,8 +125,8 @@ struct Card<Content: View>: View {
 struct Eyebrow: View {
     var title: String
     var body: some View {
-        Text(title.uppercased()).font(.system(size: 10, weight: .semibold, design: .monospaced))
-            .tracking(1).foregroundStyle(Theme.slate).accessibilityAddTraits(.isHeader)
+        Text(title).font(.system(size: 14, weight: .semibold, design: .rounded))
+            .foregroundStyle(Theme.blue).accessibilityAddTraits(.isHeader)
     }
 }
 
@@ -205,10 +209,12 @@ struct PageTitle: View {
     var detail: String
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Eyebrow(title: kicker)
-            Text(title).font(.system(size: 36, weight: .bold)).tracking(-1.8).foregroundStyle(Theme.ink)
+            if !kicker.isEmpty { Eyebrow(title: kicker) }
+            Text(title).font(.system(size: 34, weight: .bold, design: .rounded)).tracking(-0.4).foregroundStyle(Theme.ink)
                 .accessibilityAddTraits(.isHeader)
-            Text(detail).font(.subheadline).foregroundStyle(Theme.slate).fixedSize(horizontal: false, vertical: true)
+            if !detail.isEmpty {
+                Text(detail).font(.subheadline).foregroundStyle(Theme.slate).fixedSize(horizontal: false, vertical: true)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -307,8 +313,8 @@ struct RootView: View {
 
     private var topBar: some View {
         HStack {
-            Label("ATTUNE", systemImage: "waveform.path").font(.system(size: 11, weight: .bold, design: .monospaced))
-                .tracking(1.4).foregroundStyle(Theme.blue)
+            Label("Attune", systemImage: "waveform.path").font(.system(size: 17, weight: .bold, design: .rounded))
+                .foregroundStyle(Theme.blue)
             Spacer()
             Button { open(.demo) } label: {
                 Label(Days.text(store.state.day), systemImage: "calendar")

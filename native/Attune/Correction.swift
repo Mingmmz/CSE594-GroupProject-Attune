@@ -14,7 +14,7 @@ struct RecordView: View {
                 Card(12) {
                     HStack {
                         Image(systemName: "checkmark.circle").foregroundStyle(Theme.green)
-                        Text(excluded ? "Shown in history · not counted" : "Counts with context").font(.subheadline.weight(.semibold))
+                        Text(excluded ? "Not counted in trends" : "Counts with context").font(.subheadline.weight(.semibold))
                         Spacer()
                         Button("View memory") { open(.memory) }.font(.caption)
                     }
@@ -26,7 +26,7 @@ struct RecordView: View {
                         MetricGlyph(metric: log.metric)
                         Text(log.metric.measure).font(.headline)
                         Spacer()
-                        Badge(excluded ? "Set aside" : log.unusual ? "Unusual in demo" : "Typical", color: excluded ? Theme.green : Theme.blue)
+                        Badge(excluded ? "Set aside" : log.unusual ? "Unusual" : "Typical", color: excluded ? Theme.green : Theme.blue)
                     }
                     Text(log.shown).font(.system(size: 47, weight: .semibold, design: .rounded)).tracking(-2).monospacedDigit()
                     if log.metric == .sleep && log.day == Days.start {
@@ -42,12 +42,10 @@ struct RecordView: View {
             }
             Card {
                 VStack(alignment: .leading, spacing: 8) {
-                    Eyebrow(title: "Interpretation · Simulated")
-                    Text(store.ledger.interpretation(log)).font(.subheadline)
+                    Text(store.ledger.finding(log)).font(.subheadline)
                     Text(log.metric.rule).font(.caption).foregroundStyle(Theme.slate)
-                    Divider()
-                    Text(store.ledger.coaching(log.metric, day: log.day)).font(.caption).foregroundStyle(Theme.slate)
                     if !rules.isEmpty {
+                        Divider()
                         ForEach(rules) { rule in
                             Button { open(.adjustment(rule.id)) } label: {
                                 HStack { Text(rule.reason.title).font(.subheadline); Spacer(); Chevron() }
@@ -74,7 +72,9 @@ struct RecordView: View {
                                 .accessibilityLabel(Days.text(item.day) + ", score \(item.value), " + (store.ledger.excluded(item) ? "set aside" : "counted"))
                         }
                     }.padding(.top, 5)
-                    Text("Outlined = set aside from the usual estimate").font(.caption2).foregroundStyle(Theme.slate).padding(.top, 7)
+                    if lastSeven.contains(where: store.ledger.excluded) {
+                        Text("Outlined = set aside from the usual estimate").font(.caption2).foregroundStyle(Theme.slate)
+                    }
                 }
             }
             let draft = store.draft(for: log)
@@ -114,7 +114,7 @@ struct CorrectionView: View {
     enum Phase: Int {
         case context, scope, review, applied
         var title: String {
-            switch self { case .context: "01   Context"; case .scope: "02   Scope"; case .review: "03   Review"; case .applied: "04   Effect applied" }
+            switch self { case .context: "Step 1 of 3"; case .scope: "Step 2 of 3"; case .review: "Step 3 of 3"; case .applied: "Saved" }
         }
         var previous: Self? { Self(rawValue: rawValue - 1) }
     }
@@ -126,7 +126,7 @@ struct CorrectionView: View {
 
     var body: some View {
         SheetFrame(title: phase == .applied ? "Adjustment saved" : "Not Typical",
-                   subtitle: draft.metric.title + " · " + Days.text(draft.anchor),
+                   subtitle: draft.metric.title + " on " + Days.text(draft.anchor),
                    back: phase == .context ? nil : { if phase == .applied { home() } else { goBack() } },
                    close: close) {
             if phase != .applied {
@@ -135,7 +135,7 @@ struct CorrectionView: View {
                     Spacer()
                     if draft.editing { Badge("Editing saved adjustment") }
                 }
-                originalRecord
+                if phase == .context || phase == .review { originalRecord }
             }
             switch phase {
             case .context: context
@@ -169,18 +169,7 @@ struct CorrectionView: View {
         VStack(alignment: .leading, spacing: 12) {
             Card {
                 VStack(alignment: .leading, spacing: 9) {
-                    Text("What should change?").font(.title3.bold())
-                    ForEach(CorrectionMode.allCases) { mode in
-                        let label = mode == .measurement && draft.metric == .sleep ? "My bedtime or score looks wrong" : mode.title
-                        option(label, icon: mode.icon, selected: draft.mode == mode) { draft.mode = mode }
-                    }
-                    Text(draft.mode.detail).font(.caption).foregroundStyle(Theme.slate)
-                }
-            }
-            Card {
-                VStack(alignment: .leading, spacing: 9) {
                     Text(draft.metric.contextPrompt).font(.title3.bold())
-                    Text("Choose an example or enter your own context.").font(.caption).foregroundStyle(Theme.slate)
                     ForEach(draft.metric.options) { reason in
                         option(reason.title, icon: "lightbulb", selected: draft.reason == reason) {
                             draft.reason = reason
@@ -195,9 +184,7 @@ struct CorrectionView: View {
                         .onChange(of: draft.note) { _, next in
                             if let reason = draft.reason, next != reason.example, !next.isEmpty { draft.reason = nil }
                         }
-                    Text("You can also use your device’s dictation in this field when enabled.").font(.caption2).foregroundStyle(Theme.slate)
                     Toggle("Keep my exact wording after applying", isOn: $draft.keepNote).font(.subheadline)
-                    Text("Drafts are stored on this device. Exact wording is cleared on apply unless you turn this on.").font(.caption2).foregroundStyle(Theme.slate)
                 }
             }
             if showError && draft.reason == nil && draft.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -205,6 +192,7 @@ struct CorrectionView: View {
             }
             ActionButton(title: "Choose dates", icon: "calendar") {
                 guard draft.reason != nil || !draft.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { showError = true; return }
+                draft.applyUnderstanding()
                 store.save(draft); showError = false; phase = .scope
             }
             draftActions
@@ -213,10 +201,31 @@ struct CorrectionView: View {
 
     private var scope: some View {
         VStack(alignment: .leading, spacing: 12) {
+            if draft.understanding != nil, draft.aiNote == draft.note {
+                Card {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack { Eyebrow(title: "Suggested by Claude"); Spacer(); Badge(AIUnderstanding.label) }
+                        if let summary = draft.claudeSummary { Text(summary).font(.subheadline) }
+                        Text(draft.mode.short + ": " + Days.range(draft.start, draft.appliedEnd))
+                            .font(.caption).foregroundStyle(Theme.slate)
+                        ClaudeQuestion(draft: $draft) {}
+                        Button("Edit my explanation") { phase = .context }.font(.caption.weight(.semibold))
+                    }
+                }
+            }
+            Card {
+                VStack(alignment: .leading, spacing: 9) {
+                    Text("In your trends").font(.title3.bold())
+                    ForEach(CorrectionMode.allCases) { mode in
+                        let label = mode == .measurement && draft.metric == .sleep ? "My bedtime or score looks wrong" : mode.title
+                        option(label, icon: mode.icon, selected: draft.mode == mode) { draft.mode = mode }
+                    }
+                }
+            }
             Card {
                 VStack(alignment: .leading, spacing: 9) {
                     Text(draft.metric.scopePrompt).font(.title3.bold())
-                    if !draft.editing {
+                    if !draft.editing && !(draft.understanding != nil && draft.aiNote == draft.note) {
                         option("Just " + Days.text(draft.anchor), icon: "calendar", selected: draft.start == draft.anchor && draft.end == draft.anchor) {
                             draft.start = draft.anchor; draft.end = draft.anchor
                         }
@@ -241,13 +250,11 @@ struct CorrectionView: View {
                         DatePicker("End date (included)", selection: ending, in: pickerRange, displayedComponents: .date)
                             .font(.subheadline)
                     }
-                    Text(draft.appliedEnd.map { "Includes " + Days.text($0) + ". Usual settings resume " + Days.text(Days.add($0, 1)) + ", unless another adjustment applies." }
-                         ?? "No automatic end date. Open Memory to end this adjustment when your situation changes.")
+                    Text(draft.appliedEnd.map { "Counts again from " + Days.text(Days.add($0, 1)) + "." } ?? "Until you end it in Memory.")
                         .font(.caption).foregroundStyle(Theme.slate)
                     Divider()
                     Toggle("Pause " + draft.metric.prompt.lowercased() + " during this range", isOn: $draft.pause).font(.subheadline)
                     Toggle("Ask before using similar context again", isOn: $draft.askAgain).font(.subheadline)
-                    Text("A future check-in is optional. Attune never applies a new adjustment automatically.").font(.caption2).foregroundStyle(Theme.slate)
                 }
             }
             if let end = draft.appliedEnd, end < draft.start {
@@ -286,19 +293,27 @@ struct CorrectionView: View {
         return VStack(alignment: .leading, spacing: 12) {
             if saved {
                 Card(13) {
-                    Label("Effect applied · " + draft.mode.short, systemImage: "checkmark.circle.fill")
+                    Label("Adjustment saved", systemImage: "checkmark.circle.fill")
                         .font(.headline).foregroundStyle(Theme.green)
                 }
                 originalRecord
             } else {
                 Card {
                     VStack(alignment: .leading, spacing: 7) {
-                        HStack { Eyebrow(title: "What Attune understood"); Spacer(); Badge("Simulated AI") }
-                        Text(draft.sampleReason.title).font(.headline)
-                        if !draft.note.isEmpty { Text("“" + draft.note + "”").font(.subheadline).foregroundStyle(Theme.slate) }
+                        let ai = draft.understanding
+                        HStack { Eyebrow(title: "Your context"); Spacer(); Badge(ai == nil ? "Rule-based" : AIUnderstanding.label) }
+                        Text(ai?.mode == .measurement ? "Possible measurement issue" : draft.sampleReason.title).font(.headline)
+                        if let summary = draft.claudeSummary { Text(summary).font(.subheadline) }
+                        if !draft.note.isEmpty && draft.claudeSummary == nil { Text("“" + draft.note + "”").font(.subheadline).foregroundStyle(Theme.slate) }
                         if let item = before.measurementConflict(draft) {
                             Label("Check the source: the original " + item.metric.measure.lowercased() + " is " + item.shown + ". Your explanation is still yours to edit.", systemImage: "exclamationmark.circle")
                                 .font(.caption).foregroundStyle(Theme.gold)
+                        } else if let claimed = ai?.claimedValue, let item = before.on(draft.metric, draft.anchor) {
+                            Label("You report " + draft.metric.format(claimed) + "; the recorded " + item.metric.measure.lowercased() + " is " + item.shown + ". The source value stays as recorded.", systemImage: "exclamationmark.circle")
+                                .font(.caption).foregroundStyle(Theme.gold)
+                        }
+                        if ai != nil, draft.aiNote == draft.note {
+                            ClaudeQuestion(draft: $draft) { phase = .scope }
                         }
                         Button("Edit my explanation") { phase = .context }.font(.subheadline.weight(.semibold))
                     }
@@ -307,8 +322,8 @@ struct CorrectionView: View {
                     Card {
                         VStack(alignment: .leading, spacing: 7) {
                             Eyebrow(title: "Recurring context")
-                            Text("Temporary again, or part of your routine?").font(.headline)
-                            Text("You applied similar context to two earlier periods. Here you decide how this period counts.")
+                            Text("Temporary or part of your routine").font(.headline)
+                            Text("You used this context for two earlier periods.")
                                 .font(.caption).foregroundStyle(Theme.slate)
                             option("Keep this temporary", icon: "calendar", selected: draft.mode == .exclude) { draft.mode = .exclude }
                             option("Count it in my usual pattern", icon: "chart.line.uptrend.xyaxis", selected: draft.mode == .keep) { draft.mode = .keep }
@@ -318,16 +333,29 @@ struct CorrectionView: View {
                 }
             }
 
-            ChangePreview(draft: draft, before: before, after: after)
-            ScopeTimeline(draft: draft, before: before, after: after)
-            Card {
-                VStack(alignment: .leading, spacing: 8) {
-                    Eyebrow(title: saved ? "What was saved" : "What will be saved")
-                    Text("Reason, affected dates, reminder choice and adjustment history. " +
-                         (draft.keepNote && !draft.note.isEmpty ? "Your exact wording is retained." : "Your exact wording is cleared when you apply."))
-                        .font(.caption).foregroundStyle(Theme.slate)
-                }
+            ChangePreview(draft: draft, before: before, after: after, part: .summary)
+            Card(12) {
+                Label(Days.range(draft.start, draft.appliedEnd), systemImage: "calendar").font(.subheadline.weight(.semibold))
+                Text(draft.appliedEnd.map { "Counts again from " + Days.text(Days.add($0, 1)) + "." } ?? "Until you end it in Memory.")
+                    .font(.caption).foregroundStyle(Theme.slate)
             }
+            DisclosureGroup {
+                VStack(alignment: .leading, spacing: 12) {
+                    Card { ChangePreview(draft: draft, before: before, after: after, part: .details) }
+                    ScopeTimeline(draft: draft, before: before, after: after)
+                    Card {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Eyebrow(title: "Saved on this device")
+                            Text("Reason, dates and reminder choice. " +
+                                 (draft.keepNote && !draft.note.isEmpty ? "Your exact wording is kept." : "Your exact wording is not kept."))
+                                .font(.caption).foregroundStyle(Theme.slate)
+                        }
+                    }
+                }.padding(.top, 8)
+            } label: {
+                Text("More details").font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, 4)
             if saved {
                 ActionButton(title: "Back to Home", icon: "chart.bar.xaxis", action: home)
                 ActionButton(title: "View adjustment", icon: "tray.full", secondary: true) { open(.adjustment(draft.id)) }
@@ -352,6 +380,7 @@ struct CorrectionView: View {
         }.padding(.horizontal, 2).padding(.vertical, 4)
     }
 
+
     private func goBack() { if let previous = phase.previous { phase = previous; showError = false } }
 }
 
@@ -373,8 +402,16 @@ struct ChangePreview: View {
     var draft: Draft
     var before: Ledger
     var after: Ledger
+    /// `.summary`: the numbers that change. `.details`: wording, what stays, coaching. `.all`: both, in one card.
+    var part: Part = .all
+
+    enum Part { case all, summary, details }
 
     var body: some View {
+        if part == .details { details } else { Card { VStack(alignment: .leading, spacing: 11) { numbers; if part == .all { Divider(); details } } } }
+    }
+
+    private var numbers: some View {
         let was = before.usual(draft.metric)
         let now = after.usual(draft.metric)
         let window = Ledger.windows(draft.anchor, .month).first { $0.contains(draft.anchor) }!
@@ -382,39 +419,37 @@ struct ChangePreview: View {
         let year = Ledger.windows(draft.anchor, .year)
         let monthWindow = Window(start: month.first!.start, end: month.last!.end, label: "")
         let yearWindow = Window(start: year.first!.start, end: year.last!.end, label: "")
+        return VStack(alignment: .leading, spacing: 11) {
+            Text(draft.metric.stat).font(.headline)
+            HStack(spacing: 8) {
+                score("Before", draft.metric.format(was.value), "\(was.used) \(draft.metric.units) counted", false)
+                Image(systemName: "arrow.right").font(.caption.bold()).foregroundStyle(Theme.slate)
+                score("After", draft.metric.format(now.value), "\(now.used) \(draft.metric.units) counted", true)
+            }
+            VStack(alignment: .leading, spacing: 7) {
+                countLine("Tile for " + Days.range(window.start, window.end), window)
+                countLine(Days.text(draft.anchor, "MMMM") + " total", monthWindow)
+                countLine(Days.text(draft.anchor, "yyyy") + " total", yearWindow)
+            }
+        }
+    }
+
+    private var details: some View {
         let relevant = before.records(draft.metric).last { $0.day >= draft.start && $0.day <= (draft.appliedEnd ?? .distantFuture) }
-        return Card {
-            VStack(alignment: .leading, spacing: 11) {
-                Eyebrow(title: "What changes?")
-                Text(draft.metric.stat).font(.headline)
-                HStack(spacing: 8) {
-                    score("Before", draft.metric.format(was.value), "\(was.used) \(draft.metric.units) counted", false)
-                    Image(systemName: "arrow.right").font(.caption.bold()).foregroundStyle(Theme.slate)
-                    score("After", draft.metric.format(now.value), "\(now.used) \(draft.metric.units) counted", true)
-                }
-                if let log = relevant {
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text("Before: " + before.interpretation(log))
-                        Text("After: " + after.interpretation(log))
-                    }.font(.caption).foregroundStyle(Theme.slate)
-                }
-                VStack(alignment: .leading, spacing: 7) {
-                    countLine("Tile · " + Days.range(window.start, window.end), window)
-                    countLine(Days.text(draft.anchor, "MMMM") + " total", monthWindow)
-                    countLine(Days.text(draft.anchor, "yyyy") + " total", yearWindow)
-                }
-                Text("Counts reflect records available on " + Days.text(before.state.day) + ". A future log can change these totals.")
-                    .font(.caption2).foregroundStyle(Theme.slate)
-                Divider()
-                Eyebrow(title: "What stays?")
-                Text(draft.metric.rawName + " stay in your history. Other adjustments and source signals remain visible.")
-                    .font(.caption).foregroundStyle(Theme.slate)
-                Divider()
-                Eyebrow(title: "Coaching and reminders")
-                let sampleDay = max(draft.start, min(before.state.day, draft.appliedEnd ?? before.state.day))
-                Text(after.coaching(draft.metric, day: sampleDay)).font(.caption).foregroundStyle(Theme.slate)
-                Text(draft.metric.prompt + ": " + setting(before, sampleDay) + " → " + setting(after, sampleDay))
-                    .font(.caption.weight(.semibold))
+        let sampleDay = max(draft.start, min(before.state.day, draft.appliedEnd ?? before.state.day))
+        let reminderBefore = setting(before, sampleDay), reminderAfter = setting(after, sampleDay)
+        return VStack(alignment: .leading, spacing: 11) {
+            if let log = relevant, before.interpretation(log) != after.interpretation(log) {
+                Eyebrow(title: "Interpretation")
+                Text(after.interpretation(log)).font(.caption).foregroundStyle(Theme.slate)
+            }
+            Eyebrow(title: "Kept as is")
+            Text(draft.metric.rawName + " stay in your history. Counts use records logged by " + Days.text(before.state.day) + ".")
+                .font(.caption).foregroundStyle(Theme.slate)
+            Eyebrow(title: "Coaching and reminders")
+            Text(after.coaching(draft.metric, day: sampleDay)).font(.caption).foregroundStyle(Theme.slate)
+            if reminderBefore != reminderAfter {
+                Text(draft.metric.prompt + ": " + reminderBefore + " → " + reminderAfter).font(.caption.weight(.semibold))
             }
         }
     }
@@ -476,25 +511,21 @@ struct ScopeTimeline: View {
         let displayed = limited ? Array(all.prefix(9)) + Array(all.suffix(9)) : all
         return Card {
             VStack(alignment: .leading, spacing: 8) {
-                Eyebrow(title: adjustment?.undone == true ? "Previously selected dates" : "Which records are affected?")
+                Eyebrow(title: adjustment?.undone == true ? "Previously selected dates" : "Affected records")
                 Text(Days.range(draft.start, effectiveEnd)).font(.headline)
                 if adjustment?.undone == true {
                     Text("This adjustment is undone. Only other matching adjustments still apply.").font(.caption).foregroundStyle(Theme.slate)
                 } else if let end = effectiveEnd {
-                    Text("Includes \(Days.text(end)). New records count again from \(Days.text(Days.add(end, 1))) unless another adjustment applies.")
+                    Text("Counts again from \(Days.text(Days.add(end, 1))).")
                         .font(.caption).foregroundStyle(Theme.slate)
                 } else {
-                    Text("Until you end it. The dates below show only the portion near the current demo day.").font(.caption).foregroundStyle(Theme.slate)
                 }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 6)], spacing: 6) {
                     ForEach(displayed, id: \.self) { day in tile(day) }
                 }
                 if limited {
-                    Text("\(all.count - displayed.count) dates between the first and last groups are also within the displayed date span.")
+                    Text("Plus \(all.count - displayed.count) dates in between.")
                         .font(.caption2).foregroundStyle(Theme.slate)
-                }
-                if draft.metric == .cycle {
-                    Text("Cycle corrections attach to the dates of logged period starts.").font(.caption2).foregroundStyle(Theme.slate)
                 }
             }
         }
@@ -514,5 +545,31 @@ struct ScopeTimeline: View {
         .frame(maxWidth: .infinity, minHeight: 49, alignment: .leading).padding(5)
         .background(setAside ? Theme.mist : Theme.canvas, in: RoundedRectangle(cornerRadius: 7))
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// Claude's follow-up question with the replies Claude offered. Tapping one applies Claude's updated reading.
+struct ClaudeQuestion: View {
+    @Binding var draft: Draft
+    var chooseDates: () -> Void
+
+    var body: some View {
+        if let reply = draft.chosenAnswer {
+            HStack(alignment: .firstTextBaseline) {
+                Label("You answered: " + reply.label, systemImage: "checkmark.bubble").font(.caption).foregroundStyle(Theme.green)
+                Spacer(minLength: 6)
+                Button("Change") { draft.reopenQuestion() }.font(.caption.weight(.semibold))
+            }
+        } else if let question = draft.openQuestion, let ai = draft.understanding {
+            VStack(alignment: .leading, spacing: 6) {
+                Label(question, systemImage: "questionmark.bubble").font(.caption.weight(.semibold)).foregroundStyle(Theme.blue)
+                ForEach(ai.options, id: \.answer) { reply in
+                    option(reply.label, icon: "arrowshape.turn.up.right", selected: false) { draft.choose(reply) }
+                        .accessibilityHint("Claude updates the dates and handling from this answer")
+                }
+                Button("Choose dates myself") { draft.skipQuestion(); chooseDates() }
+                    .font(.caption.weight(.semibold)).foregroundStyle(Theme.slate).padding(.top, 2)
+            }
+        }
     }
 }

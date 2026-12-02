@@ -1,6 +1,6 @@
 # ATTUNE · Native Stage 3 prototype
 
-Attune is a SwiftUI app for Mac and iPhone. It shows how someone's context changes the way a health assistant interprets sleep, activity, and cycle records over time. The prototype runs offline with local fictional data; it uses no browser, server, model API, or HealthKit connection.
+Attune is a SwiftUI app for Mac and iPhone. It shows how someone's context changes the way a health assistant interprets sleep, activity, and cycle records over time. The prototype runs offline with local fictional data; it uses no browser, server, or HealthKit connection. Claude's readings of example explanations were generated once through the API and are stored in the app (see the [Stage 3 guide](docs/stage-3.md)).
 
 ## Run on an iPhone simulator
 
@@ -31,10 +31,10 @@ The earlier browser prototype remains in `app/` for comparison. It is not needed
 
 ## Five-minute demo
 
-1. Start on **Overview → Month**. October shows **8 unusual sleep records** as of the fictional Oct 29. Click the **Sleep / 29–31** tile and open **Oct 29 · 62/100**. Verify the source still shows **5 hr 02 min**, a **2:10 a.m.** bedtime, one interruption, and **21%** deep sleep.
-2. Choose **Not Typical → Don’t count in trends → Work deadline → Choose dates**. Keep **Oct 26–30 inclusive**. Optionally pause the bedtime reminder. The Oct 30 record is marked as future. Exact wording is opt-in.
-3. Select **See AI-suggested changes**. Verify the proposed usual sleep score, interpretation, and coaching. The last October tile goes **1 → 0**, October goes **8 → 4**, and the year's count also falls by four. Apply and verify the same comparison in the receipt.
-4. Go **Back to Home** and switch to **Year**; October is lighter and shows **4**. Use **After context** to switch back to the original heatmap. The original October tile still shows 8 and the 62 entry is still visible.
+1. Start on **Overview → Month**. October shows **8 unusual sleep records** as of the fictional Oct 29. Click the **Sleep / 29–31** tile and open **62 / 100 (Oct 29)**. Verify the source still shows **5 hr 02 min**, a **2:10 a.m.** bedtime, one interruption, and **21%** deep sleep.
+2. Choose **Not Typical → Work deadline → Choose dates**. Claude suggests **Don’t count in trends** for **Oct 26–30 inclusive**; keep both. Optionally pause the bedtime reminder. The Oct 30 record is marked as future. Exact wording is opt-in.
+3. Select **See AI-suggested changes**. Verify the proposed usual sleep score; interpretation and coaching are under **More details**. The last October tile goes **1 → 0**, October goes **8 → 4**, and the year's count also falls by four. Apply and verify the same comparison in the receipt.
+4. Go **Back to Home** and switch to **Year**; October is lighter and shows **4**. Use **Show original** to switch to the original heatmap. The original October tile still shows 8 and the 62 entry is still visible.
 5. Open **Memory** to edit, extend, end early, or undo. An early end preserves effects before the resume date. Undo restores the original interpretation across the adjustment’s entire scope unless a separate matching adjustment still applies.
 6. Try the example leg injury under **Activity** and the shorter Oct 24 interval under **Cycle**. Neither recorded steps nor period start dates change. The calendar chip advances the demo one day at a time or resets it; the bell opens the in-app follow-up inbox.
 

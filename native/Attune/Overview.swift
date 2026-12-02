@@ -10,6 +10,9 @@ struct OverviewView: View {
     var open: (Screen) -> Void
 
     private var windows: [Window] { Ledger.windows(anchor, horizon) }
+    /// The original/counted switch only appears when this view has records set aside; otherwise both views are identical.
+    private var canCompare: Bool { Metric.allCases.contains { store.ledger.totals($0, in: period).setAside > 0 } }
+    private var showingOriginal: Bool { rawView && canCompare }
     private var period: Window {
         Window(start: windows.first!.start, end: windows.last!.end,
                label: Days.text(anchor, horizon == .month ? "MMMM yyyy" : "yyyy"))
@@ -19,7 +22,7 @@ struct OverviewView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 17) {
-            PageTitle(kicker: "Your health, in context", title: "Overview", detail: "See how unusual records shape your patterns over time.")
+            PageTitle(kicker: "", title: "Overview", detail: "")
             contextStrip
             trends
             #if os(macOS)
@@ -41,7 +44,7 @@ struct OverviewView: View {
         Button { open(.memory) } label: {
             HStack(spacing: 8) {
                 Image(systemName: active.isEmpty ? "tray" : "checkmark.circle.fill").font(.subheadline).foregroundStyle(Theme.blue)
-                Text(active.isEmpty ? "No active adjustments" : active.map { $0.reason.title }.joined(separator: " · "))
+                Text(active.isEmpty ? "No active adjustments" : active.map { $0.reason.title }.joined(separator: ", "))
                     .font(.subheadline.weight(.semibold)).lineLimit(1)
                 Spacer(minLength: 8)
                 Text("Memory").font(.caption.weight(.semibold)).foregroundStyle(Theme.blue)
@@ -55,7 +58,6 @@ struct OverviewView: View {
             VStack(alignment: .leading, spacing: 13) {
                 HStack(alignment: .center) {
                     VStack(alignment: .leading, spacing: 4) {
-                        Eyebrow(title: "Long-term patterns")
                         Text(period.label).font(.title2.bold()).tracking(-0.5)
                     }
                     Spacer(minLength: 3)
@@ -70,18 +72,20 @@ struct OverviewView: View {
                     }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 220)
                         .onChange(of: horizon) { _, _ in focus = nil }
                     Spacer(minLength: 2)
-                    Button {
-                        rawView.toggle()
-                    } label: {
-                        Label(rawView ? "Original" : "After context", systemImage: rawView ? "square.stack" : "line.3.horizontal.decrease.circle")
-                            .font(.caption.weight(.semibold)).foregroundStyle(Theme.blue)
-                            .padding(.horizontal, 9).frame(minHeight: 35)
-                            .background(Theme.mist, in: Capsule())
-                    }.buttonStyle(.plain).accessibilityHint("Switch between original and after-context counts")
+                    if canCompare {
+                        Button {
+                            rawView = !showingOriginal
+                        } label: {
+                            Label(showingOriginal ? "Show counted" : "Show original", systemImage: showingOriginal ? "line.3.horizontal.decrease.circle" : "square.stack")
+                                .font(.caption.weight(.semibold)).foregroundStyle(Theme.blue)
+                                .padding(.horizontal, 9).frame(minHeight: 35)
+                                .background(Theme.mist, in: Capsule())
+                        }.buttonStyle(.plain).accessibilityHint("Switch between original and counted records")
+                    }
                 }
-                Text(rawView ? "Original unusual records before any adjustments." : "Unusual records still counted after your adjustments. A dot marks a period with records set aside.")
+                Text(showingOriginal ? "Numbers count unusual records in each period." : "Numbers count unusual records in each period. A dot means some were set aside.")
                     .font(.caption).foregroundStyle(Theme.slate)
-                HeatMap(windows: windows, ledger: store.ledger, metric: metric, focus: focus, rawView: rawView) { chosenMetric, window in
+                HeatMap(windows: windows, ledger: store.ledger, metric: metric, focus: focus, rawView: showingOriginal) { chosenMetric, window in
                     metric = chosenMetric
                     focus = focus == window ? nil : window
                 }
@@ -95,12 +99,6 @@ struct OverviewView: View {
                     Text("— No logs").font(.caption2).foregroundStyle(Theme.slate)
                 }.accessibilityElement(children: .ignore)
                     .accessibilityLabel("Color key: zero, one, two to three, four to six, or seven or more unusual records. Dash means no logs.")
-                Divider()
-                HStack(alignment: .top, spacing: 10) {
-                    ForEach(Metric.allCases) { item in
-                        TrendStat(metric: item, counts: store.ledger.totals(item, in: period))
-                    }
-                }
             }
         }
     }
@@ -110,7 +108,7 @@ struct OverviewView: View {
         return Card {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Eyebrow(title: "What looked different")
+                    Eyebrow(title: "Unusual records")
                     Spacer(minLength: 4)
                     if focus != nil {
                         Button("Clear range") { focus = nil }.font(.caption)
@@ -149,7 +147,7 @@ struct OverviewView: View {
                         MetricGlyph(metric: item)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(item.stat).font(.subheadline.weight(.semibold))
-                            Text("\(current.used) \(item.units) used").font(.caption2).foregroundStyle(Theme.slate)
+                            Text(current.used == baseline.used ? "\(current.used) \(item.units) used" : "\(current.used) of \(baseline.used) \(item.units) used").font(.caption2).foregroundStyle(Theme.slate)
                         }
                         Spacer(minLength: 4)
                         VStack(alignment: .trailing, spacing: 2) {
@@ -161,11 +159,8 @@ struct OverviewView: View {
                     }
                 }
                 Divider()
-                let paused = store.ledger.reminder(metric, store.state.day)
                 Text(store.ledger.coaching(metric, day: store.state.day)).font(.caption).foregroundStyle(Theme.slate)
-                if paused { Badge(metric.prompt + " paused", color: Theme.gold) }
-                Text("Daily estimates use the latest 30 days; cycle uses up to six logged intervals.")
-                    .font(.caption2).foregroundStyle(Theme.slate)
+                if store.ledger.reminder(metric, store.state.day) { Badge(metric.prompt + " paused", color: Theme.gold) }
             }
         }
     }
@@ -248,28 +243,6 @@ struct HeatMap: View {
     }
 }
 
-struct TrendStat: View {
-    let metric: Metric
-    let counts: TrendCount
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(metric.title).font(.caption2.weight(.semibold)).foregroundStyle(Theme.metric(metric))
-            if counts.records == 0 {
-                Text("No logs").font(.caption.bold())
-            } else {
-                HStack(spacing: 3) {
-                    Text("\(counts.raw)").foregroundStyle(Theme.slate)
-                    Image(systemName: "arrow.right").font(.system(size: 8, weight: .bold)).foregroundStyle(Theme.slate)
-                    Text("\(counts.counted)").foregroundStyle(counts.setAside > 0 ? Theme.green : Theme.ink)
-                }.font(.system(size: 19, weight: .bold, design: .rounded)).monospacedDigit()
-            }
-            Text("Original → counted").font(.system(size: 9)).foregroundStyle(Theme.slate)
-        }.frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(metric.title + (counts.records == 0 ? ": no logs" : ": \(counts.raw) unusual originally, \(counts.counted) counted"))
-    }
-}
-
 struct RecordRow: View {
     var log: HealthLog
     var ledger: Ledger
@@ -279,8 +252,8 @@ struct RecordRow: View {
             HStack(spacing: 9) {
                 MetricGlyph(metric: log.metric)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(Days.text(log.day) + " · " + log.shown).font(.subheadline.weight(.semibold))
-                    Text(ledger.excluded(log) ? "Original log kept" : log.metric.measure).font(.caption2).foregroundStyle(Theme.slate)
+                    Text(log.shown).font(.subheadline.weight(.semibold))
+                    Text(Days.text(log.day)).font(.caption2).foregroundStyle(Theme.slate)
                 }
                 Spacer(minLength: 3)
                 Text(ledger.excluded(log) ? "Set aside" : log.unusual ? "Unusual" : "Typical")
@@ -295,7 +268,7 @@ struct SummaryView: View {
     @EnvironmentObject private var store: AppStore
     var open: (Screen) -> Void
     var body: some View {
-        PageTitle(kicker: Days.text(store.state.day, "EEEE, MMMM d"), title: "Summary", detail: "Latest records from your demo health journal.")
+        PageTitle(kicker: "", title: "Summary", detail: Days.text(store.state.day, "EEEE, MMMM d"))
         ForEach(Metric.allCases) { metric in
             if let log = store.ledger.records(metric).last {
                 Card {
@@ -319,40 +292,96 @@ struct SummaryView: View {
 struct AskView: View {
     @EnvironmentObject private var store: AppStore
     @State private var metric: Metric = .sleep
-    @State private var choice = 0
+    @State private var asked: Int? = nil
+    @State private var typed = ""
+    @State private var typedQuestion: String? = nil
+    @FocusState private var typing: Bool
     var open: (Screen) -> Void
 
     var body: some View {
-        PageTitle(kicker: "Context guide · Simulated", title: "Ask Attune", detail: "Read an explanation drawn from the demo logs and your saved adjustments.")
+        PageTitle(kicker: "", title: "Ask Attune", detail: "")
         Card {
-            VStack(alignment: .leading, spacing: 12) {
-                Picker("Category", selection: $metric) {
-                    ForEach(Metric.allCases) { Text($0.title).tag($0) }
-                }.pickerStyle(.segmented)
-                Picker("Question", selection: $choice) {
-                    Text("Why this color?").tag(0)
-                    Text("What counts now?").tag(1)
-                    Text("What do I do next?").tag(2)
-                }.pickerStyle(.segmented)
-                Divider()
-                Text(answer).font(.subheadline).foregroundStyle(Theme.slate)
+            Picker("Category", selection: Binding(get: { metric }, set: { metric = $0; asked = nil; typedQuestion = nil })) {
+                ForEach(Metric.allCases) { Text($0.title).tag($0) }
+            }.pickerStyle(.segmented)
+            ForEach(AskAnswer.questions.indices, id: \.self) { index in
+                Button { withAnimation(.easeOut(duration: 0.2)) { asked = index; typedQuestion = nil } } label: {
+                    HStack(spacing: 9) {
+                        Image(systemName: "bubble.left").font(.subheadline)
+                        Text(AskAnswer.questions[index]).font(.subheadline.weight(.semibold)).multilineTextAlignment(.leading)
+                        Spacer(minLength: 4)
+                    }
+                    .foregroundStyle(asked == index && typedQuestion == nil ? .white : Theme.blue)
+                    .padding(.horizontal, 12).padding(.vertical, 10).frame(minHeight: 44)
+                    .background(asked == index && typedQuestion == nil ? Theme.blue : Theme.mist, in: RoundedRectangle(cornerRadius: 10))
+                }.buttonStyle(.plain)
+            }
+            HStack(spacing: 8) {
+                TextField("Ask your own question", text: $typed, axis: .vertical)
+                    .font(.subheadline).lineLimit(1...3).focused($typing)
+                    .submitLabel(.send).onSubmit(send)
+                Button(action: send) {
+                    Image(systemName: "arrow.up.circle.fill").font(.system(size: 28))
+                        .foregroundStyle(typed.trimmingCharacters(in: .whitespaces).isEmpty ? Theme.edge : Theme.blue)
+                }.buttonStyle(.plain).accessibilityLabel("Send question")
+                .disabled(typed.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+            .padding(.leading, 12).padding(.trailing, 6).padding(.vertical, 6)
+            .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 12))
+            .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.edge) }
+        }
+        if let index = asked {
+            let ai = AskAnswer.questions.indices.contains(index) ? AskAnswer.lookup(store.ledger, metric, index) : nil
+            Card {
+                if let question = typedQuestion {
+                    Text(question).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.ink)
+                    if AskAnswer.questions.indices.contains(index) {
+                        Text("Closest question: " + AskAnswer.questions[index]).font(.caption).foregroundStyle(Theme.slate)
+                    }
+                }
+                HStack {
+                    Image(systemName: "sparkles").foregroundStyle(Theme.blue)
+                    Spacer()
+                    Badge(ai == nil ? "Rule-based" : AIUnderstanding.label)
+                }
+                Text(ai?.text ?? fallback(index)).font(.subheadline).foregroundStyle(Theme.ink)
+                    .fixedSize(horizontal: false, vertical: true)
                 ActionButton(title: "View adjustments", icon: "tray.full", secondary: true) { open(.memory) }
             }
+            .id(metric.rawValue + String(index) + (typedQuestion ?? ""))
+            .transition(.opacity)
         }
     }
 
-    private var answer: String {
+    private func send() {
+        let text = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        let found = AskAnswer.match(text)
+        withAnimation(.easeOut(duration: 0.2)) {
+            if let chosen = found.metric { metric = chosen }
+            typedQuestion = text
+            asked = found.question ?? -1
+        }
+        typed = ""
+        typing = false
+    }
+
+    /// Used when the current day or adjustments have no pre-generated answer.
+    private func fallback(_ index: Int) -> String {
         let windows = Ledger.windows(store.state.day, .month)
         let month = Window(start: windows.first!.start, end: windows.last!.end, label: "")
         let counts = store.ledger.totals(metric, in: month)
-        let usual = store.ledger.usual(metric)
-        switch choice {
+        let usual = store.ledger.usual(metric), raw = store.ledger.usual(metric, raw: true)
+        switch index {
+        case -1:
+            return "I can answer what stands out this month, how your adjustments change things, or what to try next. Try asking about one of those."
         case 0:
-            return "This month: \(counts.raw) unusual in the original logs and \(counts.counted) still counted. Each tile gets darker as that period’s count rises. \(metric.rule)"
+            return "This month has \(counts.raw) unusual records in the original logs and \(counts.counted) still counted. \(metric.rule)"
         case 1:
-            return "The usual estimate is \(metric.format(usual.value)) using \(usual.used) \(metric.units). Records set aside still appear in history, and you control when the adjustment ends."
+            if usual.used == raw.used { return "No records are set aside, so your \(metric.stat.lowercased()) is \(metric.format(usual.value)) from \(usual.used) \(metric.units)." }
+            return "Your \(metric.stat.lowercased()) is \(metric.format(usual.value)) from \(usual.used) \(metric.units), compared with \(metric.format(raw.value)) without adjustments. Original records stay in history."
         default:
-            return store.ledger.coaching(metric, day: store.state.day) + (store.ledger.reminder(metric, store.state.day) ? " Your demo reminder is paused." : "")
+            return store.ledger.coaching(metric, day: store.state.day)
         }
     }
 }
@@ -361,7 +390,7 @@ struct ProfileView: View {
     @EnvironmentObject private var store: AppStore
     var open: (Screen) -> Void
     var body: some View {
-        PageTitle(kicker: "Your controls", title: "Profile", detail: "Manage what Attune remembers about your circumstances.")
+        PageTitle(kicker: "", title: "Profile", detail: "")
         Card {
             HStack(spacing: 11) {
                 Text("M").font(.title2.bold()).foregroundStyle(Theme.blue).frame(width: 51, height: 51).background(Theme.mist, in: Circle())
@@ -388,7 +417,7 @@ struct ProfileView: View {
         }
         Card {
             Eyebrow(title: "Data and privacy")
-            Text("This app uses fictional local records. Notes are stored on this device only. You can choose whether to keep your exact wording and can remove it later.")
+            Text("Fictional records, stored on this device. Claude Opus 5.5 read the example explanations and wrote the Ask Attune answers in advance; anything else uses rule-based text. Your exact wording is kept only if you choose.")
                 .font(.caption).foregroundStyle(Theme.slate).padding(.vertical, 5)
             ActionButton(title: "Demo controls", icon: "calendar", secondary: true) { open(.demo) }
         }

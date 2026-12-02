@@ -29,7 +29,7 @@ struct MemoryView: View {
                             Button { open(.correction(draft)) } label: {
                                 HStack {
                                     MetricGlyph(metric: draft.metric)
-                                    Text(draft.metric.title + " · " + Days.text(draft.anchor)).font(.subheadline)
+                                    Text(draft.metric.title + " on " + Days.text(draft.anchor)).font(.subheadline)
                                     Spacer()
                                     Text("Resume").font(.caption.weight(.semibold)).foregroundStyle(Theme.blue)
                                     Chevron()
@@ -66,10 +66,8 @@ struct MemoryView: View {
         return Card {
             VStack(alignment: .leading, spacing: 10) {
                 Eyebrow(title: "Keeps counting by your choice")
-                Text("These records count toward your usual pattern with context. Similar future situations still need your approval.")
-                    .font(.subheadline).foregroundStyle(Theme.slate)
                 if accepted.isEmpty {
-                    Text("No saved choices yet. Count a record with context or choose to keep a recurring situation in your usual pattern.")
+                    Text("Nothing here yet.")
                         .font(.caption).foregroundStyle(Theme.slate)
                 }
                 ForEach(accepted) { rule in AdjustmentRow(rule: rule, day: store.state.day) { open(.adjustment(rule.id)) } }
@@ -88,7 +86,7 @@ struct AdjustmentRow: View {
                 MetricGlyph(metric: rule.metric)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(rule.reason.title).font(.subheadline.weight(.semibold))
-                    Text(rule.metric.title + " · " + Days.range(rule.start, rule.effectiveEnd)).font(.caption2).foregroundStyle(Theme.slate)
+                    Text(rule.metric.title + ", " + Days.range(rule.start, rule.effectiveEnd)).font(.caption2).foregroundStyle(Theme.slate)
                 }
                 Spacer(minLength: 4)
                 Badge(rule.status(on: day).rawValue)
@@ -113,7 +111,7 @@ struct AdjustmentView: View {
 
     var body: some View {
         if let rule = store.state.adjustments.first(where: { $0.id == id }) {
-            SheetFrame(title: rule.reason.title, subtitle: rule.metric.title + " · " + rule.status(on: store.state.day).rawValue,
+            SheetFrame(title: rule.reason.title, subtitle: rule.metric.title,
                        back: { open(.memory) }, close: close) {
                 if let task { confirmation(rule, task) }
                 Card {
@@ -146,7 +144,7 @@ struct AdjustmentView: View {
                             AdjustmentRow(rule: item, day: store.state.day) { open(.adjustment(item.id)) }
                         }
                         if !neighbors.isEmpty {
-                            Text("Each reason has its own dates. Changing this one keeps the others in place.").font(.caption).foregroundStyle(Theme.slate)
+                            Text("Each reason keeps its own dates.").font(.caption).foregroundStyle(Theme.slate)
                         }
                     }
                 }
@@ -197,22 +195,22 @@ struct AdjustmentView: View {
                     if let end = rule.end {
                         DatePicker("New end date (included)", selection: dateSelection,
                                    in: Days.toPicker(Days.add(end, 1))...Days.toPicker(Days.lastEditable), displayedComponents: .date)
-                        Text("The existing context and reminder setting also apply to the added dates.").font(.caption).foregroundStyle(Theme.slate)
+                        Text("Same context and reminder for the added dates.").font(.caption).foregroundStyle(Theme.slate)
                     }
                 case .end:
                     let first = max(Days.add(rule.start, 1), store.state.day)
                     let last = min(Days.add(store.state.day, 1), rule.end ?? Days.lastEditable)
                     Picker("Resume usual settings on", selection: $newDate) {
-                        if first < last { Text(Days.text(first) + " · includes today’s log").tag(first) }
-                        Text(Days.text(last) + " · after today’s log").tag(last)
+                        if first < last { Text(Days.text(first) + " (includes today’s log)").tag(first) }
+                        Text(Days.text(last) + " (after today’s log)").tag(last)
                     }
-                    Text("Records through " + Days.text(Days.add(newDate, -1)) + " stay affected. Starting " + Days.text(newDate) + ", only other adjustments still apply.")
+                    Text("Counts again from " + Days.text(newDate) + ". Earlier dates stay set aside.")
                         .font(.caption).foregroundStyle(Theme.slate)
                 case .undo:
-                    Text("All dates go back to their original handling except where another adjustment still applies. The history entry remains visible as undone.")
+                    Text("All dates count as before. The entry stays in history as undone.")
                         .font(.caption).foregroundStyle(Theme.slate)
                 case .clear:
-                    Text("Remove your exact wording from this device. The reason category and dates remain.").font(.caption).foregroundStyle(Theme.slate)
+                    Text("Removes your exact wording. Reason and dates stay.").font(.caption).foregroundStyle(Theme.slate)
                 }
                 ActionButton(title: choice == .extend ? "Save new end date" : "Confirm " + choice.rawValue.lowercased(), icon: "checkmark") {
                     resolve(rule, choice)
@@ -247,17 +245,17 @@ struct InboxView: View {
     var close: () -> Void
 
     var body: some View {
-        SheetFrame(title: "Follow-ups", subtitle: "In-app demo reminders", close: close) {
+        SheetFrame(title: "Follow-ups", subtitle: "In-app reminders", close: close) {
             let log = store.ledger.records(.sleep).last!
             let excluded = store.ledger.excluded(log)
             if log.unusual && !store.state.dismissed.contains(log.id) {
                 Card {
                     VStack(alignment: .leading, spacing: 8) {
-                        Eyebrow(title: "ATTUNE · " + Days.text(log.day))
-                        Text("Sleep score \(log.value)" + (excluded ? " · set aside" : "")).font(.title3.bold())
+                        Eyebrow(title: Days.text(log.day))
+                        Text("Sleep score \(log.value)" + (excluded ? ", set aside" : "")).font(.title3.bold())
                         if let note = log.note { Text(note).font(.caption).foregroundStyle(Theme.slate) }
                         if store.ledger.reminder(.sleep, store.state.day) {
-                            Text("Your bedtime reminder is paused. The original log and its signals still appear here.").font(.caption).foregroundStyle(Theme.slate)
+                            Text("Bedtime reminder paused.").font(.caption).foregroundStyle(Theme.slate)
                         }
                         ActionButton(title: excluded ? "Review record" : "Not Typical", icon: excluded ? "doc.text" : "pencil.line") {
                             open(excluded ? .record(log) : .correction(store.draft(for: log)))
@@ -270,7 +268,7 @@ struct InboxView: View {
                 Card {
                     VStack(alignment: .leading, spacing: 8) {
                         Eyebrow(title: item.reason.title)
-                        Text("Back to your usual?").font(.title3.bold())
+                        Text("Routine check-in").font(.title3.bold())
                         Text(summary(item)).font(.caption).foregroundStyle(Theme.slate)
                         if item.status(on: store.state.day) == .active {
                             ActionButton(title: "Review when records count again", icon: "calendar") { open(.adjustment(item.id)) }
@@ -284,8 +282,6 @@ struct InboxView: View {
             if (!log.unusual || store.state.dismissed.contains(log.id)) && upcoming.isEmpty {
                 Card { Text("No follow-ups right now.").font(.subheadline).foregroundStyle(Theme.slate) }
             }
-            Text("These cards are a demo inbox. Attune does not schedule system notifications.")
-                .font(.caption).foregroundStyle(Theme.slate)
         }
     }
 
@@ -310,12 +306,12 @@ struct DemoControls: View {
     var reset: () -> Void
 
     var body: some View {
-        SheetFrame(title: "Demo controls", subtitle: "Fictional records · local only", close: close) {
+        SheetFrame(title: "Demo controls", subtitle: "Fictional records on this device", close: close) {
             Card {
                 VStack(alignment: .leading, spacing: 8) {
                     Eyebrow(title: "Current demo day")
                     Text(Days.text(store.state.day, "EEEE, MMMM d")).font(.title3.bold())
-                    Text("Advance to reveal the next day’s synthetic logs and try follow-ups, expiration, and future effects.")
+                    Text("Advance one day to see new logs and follow-ups.")
                         .font(.subheadline).foregroundStyle(Theme.slate)
                     ActionButton(title: "Advance one day", icon: "arrow.right") { store.advance() }
                         .disabled(store.state.day >= Days.last).opacity(store.state.day >= Days.last ? 0.55 : 1)

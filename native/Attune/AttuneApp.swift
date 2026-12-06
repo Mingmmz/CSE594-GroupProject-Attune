@@ -97,7 +97,6 @@ enum Theme {
     static let green = Color(red: 0.12, green: 0.37, blue: 0.32)
     static let gold = Color(red: 0.52, green: 0.31, blue: 0.07)
     static let tierFills = [quiet, Color(hex: 0xCCD8E8), Color(hex: 0xAABDD6), Color(hex: 0x4F6E97), blue]
-    static let tierLabels = ["0", "1", "2–3", "4–6", "7+"]
     static func metric(_ metric: Metric) -> Color {
         switch metric {
         case .sleep: Color(hex: 0x4F5BC4)

@@ -66,7 +66,6 @@ enum Metric: String, Codable, CaseIterable, Identifiable {
     var rawName: String { switch self { case .sleep: "Sleep score, duration and bedtime"; case .activity: "Recorded steps and goal history"; case .cycle: "Logged period starts and intervals" } }
     var prompt: String { switch self { case .sleep: "Bedtime reminder"; case .activity: "Step goal reminder"; case .cycle: "Cycle reflection reminder" } }
     var scopePrompt: String { switch self { case .sleep: "Affected nights"; case .activity: "Affected days"; case .cycle: "Affected cycle dates" } }
-    var contextPrompt: String { switch self { case .sleep: "Add context"; case .activity: "Add context"; case .cycle: "Add context" } }
     var options: [Reason] {
         switch self {
         case .sleep: [.deadline, .travel, .care]
@@ -208,6 +207,7 @@ struct Draft: Identifiable, Codable, Equatable {
     var mode: CorrectionMode = .exclude
     var reason: Reason? = nil
     var note = ""
+    var noteIsPreset: Bool? = nil
     var start: Date
     var end: Date?
     var keepNote = false
@@ -225,6 +225,37 @@ struct Draft: Identifiable, Codable, Equatable {
 
     var sampleReason: Reason {
         reason ?? metric.options.first { r in r.keywords.contains { note.localizedCaseInsensitiveContains($0) } } ?? .other
+    }
+
+    var hasContext: Bool { reason != nil || !explanation.isEmpty }
+
+    var explanation: String { note.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    mutating func editExplanation(_ text: String) {
+        guard text != note else { return }
+        note = text
+        noteIsPreset = false
+    }
+
+    /// Preset text follows the selection. Older drafts infer its source from the exact example.
+    mutating func toggleReason(_ choice: Reason) {
+        let hasPresetText = noteIsPreset ?? (reason.map { note == $0.example } ?? false)
+        if reason == choice {
+            reason = nil
+            if hasPresetText {
+                note = ""
+                noteIsPreset = false
+                keepNote = false
+            }
+        } else {
+            reason = choice
+            if explanation.isEmpty || hasPresetText {
+                note = choice.example
+                noteIsPreset = true
+            } else {
+                noteIsPreset = false
+            }
+        }
     }
 
     /// Claude's reading of this exact explanation for this record, if there is one.
@@ -575,8 +606,7 @@ struct Adjustment: Identifiable, Codable, Equatable {
 
     init(_ draft: Draft) {
         id = draft.id; metric = draft.metric; mode = draft.mode; reason = draft.sampleReason
-        let text = draft.note.trimmingCharacters(in: .whitespacesAndNewlines)
-        note = draft.keepNote && !text.isEmpty ? text : nil
+        note = draft.keepNote && !draft.explanation.isEmpty ? draft.explanation : nil
         start = draft.start; end = draft.end; endedThrough = draft.retainedThrough; paused = draft.pause
         askAgain = draft.askAgain; anchor = draft.anchor
     }
@@ -599,7 +629,8 @@ struct Adjustment: Identifiable, Codable, Equatable {
     }
 
     func editableDraft() -> Draft {
-        Draft(id: id, metric: metric, anchor: anchor, mode: mode, reason: reason, note: note ?? "", start: start, end: end,
+        Draft(id: id, metric: metric, anchor: anchor, mode: mode, reason: reason, note: note ?? "",
+              noteIsPreset: false, start: start, end: end,
               keepNote: note != nil, pause: paused, askAgain: askAgain, editing: true, retainedThrough: endedThrough)
     }
 

@@ -224,6 +224,7 @@ struct SheetFrame<Content: View>: View {
     var subtitle: String
     var back: (() -> Void)? = nil
     var close: () -> Void
+    var footer: AnyView? = nil
     @ViewBuilder var content: () -> Content
 
     var body: some View {
@@ -251,6 +252,15 @@ struct SheetFrame<Content: View>: View {
                 VStack(alignment: .leading, spacing: 14, content: content)
                     .frame(maxWidth: 570).padding(18)
                     .frame(maxWidth: .infinity)
+            }
+            if let footer {
+                Divider()
+                footer
+                    .frame(maxWidth: 570)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 10)
+                    .frame(maxWidth: .infinity)
+                    .background(.white)
             }
         }
         .foregroundStyle(Theme.ink).background(Theme.canvas)

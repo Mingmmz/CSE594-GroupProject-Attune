@@ -6,7 +6,7 @@ The course handout calls for a working interactive prototype, an evaluation with
 
 | Planned change | Where to try it |
 | --- | --- |
-| 1. Show concrete effects while preserving original values | From any record, use **Not Typical → See AI-suggested changes**. Preview and receipt show original measurement, before/after usual values and interpretations, the affected heatmap tile, monthly and yearly counts, and coaching. Sleep, activity, and cycle have distinct records and examples. |
+| 1. Show concrete effects while preserving original values | From any record, use **Not Typical → Review changes**. Preview and receipt show original measurement, before/after usual values and interpretations, the affected heatmap tile, monthly and yearly counts, and coaching. Sleep, activity, and cycle have distinct records and examples. |
 | 2. Make the context and proposal directly editable | Context starts blank; examples are optional. Review shows what Attune understood and offers **Edit my explanation** and **Edit affected dates** without clearing the draft. The native text field can use the device’s dictation if enabled. |
 | 3. Make affected dates and duration clear | Date pickers show an included end date and first day counting resumes. Scope, review, receipt, and Memory reuse a labeled timeline with same-sized tiles. Sleep uses nights, activity days or a week, and cycle attaches to logged period-start dates. |
 | 4. Edit, extend, end early, undo, and save drafts | **Memory** separates active and previous adjustments. Edit changes dates/wording; extend adds future dates; end early keeps previous effects; undo restores original handling except where another rule applies. Drafts resume from Summary, the original record, or Memory. |

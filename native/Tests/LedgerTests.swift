@@ -101,6 +101,33 @@ import Foundation
         }
         print("✓ Date pickers preserve the same calendar day across negative and positive time zones.")
 
+        var context = Draft(metric: .cycle, anchor: date(24), start: date(24), end: date(24))
+        precondition(!context.hasContext)
+        context.toggleReason(.routine)
+        precondition(context.reason == .routine && context.note == Reason.routine.example && context.understanding != nil)
+        context.keepNote = true
+        context.toggleReason(.routine)
+        precondition(context.reason == nil && !context.hasContext && context.understanding == nil && !context.keepNote)
+        context.toggleReason(.routine)
+        context.toggleReason(.stress)
+        precondition(context.reason == .stress && context.note == Reason.stress.example)
+        context.editExplanation("My work hours changed.")
+        context.toggleReason(.stress)
+        precondition(context.reason == nil && context.hasContext && context.note == "My work hours changed.")
+        context.toggleReason(.timing)
+        precondition(context.reason == .timing && context.note == "My work hours changed.")
+        var existing = Draft(metric: .cycle, anchor: date(24), reason: .routine, note: Reason.routine.example,
+                             start: date(24), end: date(24))
+        existing.toggleReason(.routine)
+        precondition(!existing.hasContext, "Old drafts still clear their prefilled example")
+        context.editExplanation(Reason.routine.example)
+        context.toggleReason(.routine)
+        context = try JSONDecoder().decode(Draft.self, from: JSONEncoder().encode(context))
+        context.toggleReason(.routine)
+        precondition(context.reason == nil && context.note == Reason.routine.example,
+                     "Manually entered wording survives even when it exactly matches a preset")
+        print("✓ Context reasons toggle off. Prefilled examples clear or switch, and personal wording survives.")
+
         for metric in Metric.allCases {
             let anchor = metric == .cycle ? date(24) : today
             for reason in metric.options {

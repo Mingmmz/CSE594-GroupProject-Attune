@@ -473,70 +473,150 @@ struct AskView: View {
     @FocusState private var typing: Bool
     var open: (Screen) -> Void
 
+    private var draftQuestion: String { typed.trimmingCharacters(in: .whitespacesAndNewlines) }
+
     var body: some View {
-        PageTitle(kicker: "", title: "Ask Attune", detail: "")
-        Card {
-            Picker("Category", selection: Binding(get: { metric }, set: { metric = $0; asked = nil; typedQuestion = nil })) {
-                ForEach(Metric.allCases) { Text($0.title).tag($0) }
-            }.pickerStyle(.segmented)
-            ForEach(AskAnswer.questions.indices, id: \.self) { index in
-                Button { withAnimation(.easeOut(duration: 0.2)) { asked = index; typedQuestion = nil } } label: {
-                    HStack(spacing: 9) {
-                        Image(systemName: "bubble.left").font(.subheadline)
-                        Text(AskAnswer.questions[index]).font(.subheadline.weight(.semibold)).multilineTextAlignment(.leading)
-                        Spacer(minLength: 4)
-                    }
-                    .foregroundStyle(asked == index && typedQuestion == nil ? .white : Theme.blue)
-                    .padding(.horizontal, 12).padding(.vertical, 10).frame(minHeight: 44)
-                    .background(asked == index && typedQuestion == nil ? Theme.blue : Theme.mist, in: RoundedRectangle(cornerRadius: 10))
-                }.buttonStyle(.plain)
+        VStack(alignment: .leading, spacing: 20) {
+            PageTitle(kicker: "", title: "Ask Attune", detail: "Ask about patterns, adjustments, or what to try next.")
+            OverviewSelector(title: "Health metric", options: Metric.allCases,
+                             selection: Binding(get: { metric }, set: selectMetric),
+                             label: \.title, icon: \.icon)
+                .frame(maxWidth: 340)
+
+            composer
+
+            if let index = asked {
+                answer(for: index)
             }
-            HStack(spacing: 8) {
-                TextField("Ask your own question", text: $typed, axis: .vertical)
-                    .font(.subheadline).lineLimit(1...3).focused($typing)
-                    .submitLabel(.send).onSubmit(send)
-                Button(action: send) {
-                    Image(systemName: "arrow.up.circle.fill").font(.system(size: 28))
-                        .foregroundStyle(typed.trimmingCharacters(in: .whitespaces).isEmpty ? Theme.edge : Theme.blue)
-                }.buttonStyle(.plain).accessibilityLabel("Send question")
-                .disabled(typed.trimmingCharacters(in: .whitespaces).isEmpty)
-            }
-            .padding(.leading, 12).padding(.trailing, 6).padding(.vertical, 6)
-            .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 12))
-            .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.edge) }
+
+            suggestions
         }
-        if let index = asked {
-            let ai = AskAnswer.questions.indices.contains(index) ? AskAnswer.lookup(store.ledger, metric, index) : nil
-            Card {
-                if let question = typedQuestion {
-                    Text(question).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.ink)
-                    if AskAnswer.questions.indices.contains(index) {
-                        Text("Closest question: " + AskAnswer.questions[index]).font(.caption).foregroundStyle(Theme.slate)
-                    }
-                }
-                HStack {
-                    Image(systemName: "sparkles").foregroundStyle(Theme.blue)
-                    Spacer()
-                    Badge(ai == nil ? "Rule-based" : AIUnderstanding.label)
-                }
-                Text(ai?.text ?? fallback(index)).font(.subheadline).foregroundStyle(Theme.ink)
-                    .fixedSize(horizontal: false, vertical: true)
-                ActionButton(title: "View adjustments", icon: "tray.full", secondary: true) { open(.memory) }
+        .frame(maxWidth: 640)
+        .frame(maxWidth: .infinity)
+    }
+
+    private var composer: some View {
+        HStack(spacing: 10) {
+            TextField("Ask about your \(metric.title.lowercased())", text: $typed)
+                .font(.body)
+                .textFieldStyle(.plain)
+                .focused($typing)
+                .submitLabel(.send)
+                .onSubmit(send)
+
+            Button(action: send) {
+                Image(systemName: "arrow.up").font(.body.weight(.semibold))
+                    .foregroundStyle(draftQuestion.isEmpty ? Theme.slate : .white)
+                    .frame(width: 44, height: 44)
+                    .background(draftQuestion.isEmpty ? Theme.canvas : Theme.blue,
+                                in: RoundedRectangle(cornerRadius: 9))
             }
-            .id(metric.rawValue + String(index) + (typedQuestion ?? ""))
-            .transition(.opacity)
+            .buttonStyle(.plain)
+            .accessibilityLabel("Send question")
+            .disabled(draftQuestion.isEmpty)
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, 6)
+        .padding(.vertical, 6)
+        .background(.white, in: RoundedRectangle(cornerRadius: 13))
+        .overlay {
+            RoundedRectangle(cornerRadius: 13)
+                .strokeBorder(typing ? Theme.blue : Theme.edge, lineWidth: typing ? 2 : 1)
+                .allowsHitTesting(false)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Question composer")
+    }
+
+    private var suggestions: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Eyebrow(title: "Suggested questions")
+            VStack(spacing: 0) {
+                ForEach(AskAnswer.questions.indices, id: \.self) { index in
+                    if index > 0 { Divider().padding(.horizontal, 12) }
+                    Button {
+                        asked = index
+                        typedQuestion = nil
+                        typing = false
+                    } label: {
+                        let selected = asked == index && typedQuestion == nil
+                        HStack(spacing: 12) {
+                            Text(AskAnswer.questions[index])
+                                .font(.subheadline.weight(selected ? .semibold : .medium))
+                                .multilineTextAlignment(.leading)
+                            Spacer(minLength: 4)
+                            Image(systemName: selected ? "checkmark" : "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .accessibilityHidden(true)
+                        }
+                        .foregroundStyle(selected ? Theme.blue : Theme.ink)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(asked == index && typedQuestion == nil ? .isSelected : [])
+                }
+            }
+            .background(.white, in: RoundedRectangle(cornerRadius: 12))
+            .overlay {
+                RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.edge).allowsHitTesting(false)
+            }
         }
     }
 
-    private func send() {
-        let text = typed.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        let found = AskAnswer.match(text)
-        withAnimation(.easeOut(duration: 0.2)) {
-            if let chosen = found.metric { metric = chosen }
-            typedQuestion = text
-            asked = found.question ?? -1
+    private func answer(for index: Int) -> some View {
+        let matchedQuestion = AskAnswer.questions.indices.contains(index) ? AskAnswer.questions[index] : nil
+        let ai = matchedQuestion == nil ? nil : AskAnswer.lookup(store.ledger, metric, index)
+        return Card {
+            Text(typedQuestion ?? matchedQuestion ?? "")
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
+
+            if let typedQuestion, let matchedQuestion, typedQuestion != matchedQuestion {
+                Text("Closest supported question: " + matchedQuestion)
+                    .font(.caption).foregroundStyle(Theme.slate)
+            }
+
+            Text(ai?.text ?? fallback(index))
+                .font(.body)
+                .foregroundStyle(Theme.ink)
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack {
+                Text(ai == nil ? "Rule-based" : AIUnderstanding.label)
+                    .font(.caption)
+                    .foregroundStyle(Theme.slate)
+                Spacer(minLength: 8)
+                if index == 1 {
+                    Button { open(.memory) } label: {
+                        Label("View adjustments", systemImage: "arrow.right")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Theme.blue)
+                            .padding(.vertical, 6)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
         }
+    }
+
+    private func selectMetric(_ next: Metric) {
+        guard next != metric else { return }
+        metric = next
+        asked = nil
+        typedQuestion = nil
+    }
+
+    private func send() {
+        let question = draftQuestion
+        guard !question.isEmpty else { return }
+        let match = AskAnswer.match(question)
+        if let chosen = match.metric { metric = chosen }
+        typedQuestion = question
+        asked = match.question ?? -1
         typed = ""
         typing = false
     }

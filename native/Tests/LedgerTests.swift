@@ -23,6 +23,17 @@ import Foundation
         precondition(after.reminder(.sleep, today) && after.coaching(.sleep, day: today).contains("deadline"))
         print("✓ Original 62 stays intact. October counted unusual: \(oldMonth.counted) → \(newMonth.counted). Last tile: 1 → 0.")
 
+        let todayWindow = Window(start: today, end: today, label: "")
+        let todayFlags = before.totals(in: todayWindow)
+        let adjustedToday = after.totals(in: todayWindow)
+        precondition(todayFlags.records == 2 && todayFlags.raw == 2 && todayFlags.counted == 2)
+        precondition(adjustedToday.records == 2 && adjustedToday.raw == 2 && adjustedToday.counted == 1)
+        precondition(adjustedToday.setAside == 1 && !after.excluded(after.on(.activity, today)!))
+        let tomorrowWindow = Window(start: date(30), end: date(30), label: "")
+        precondition(after.totals(in: tomorrowWindow).records == 0)
+        precondition(Metric.allCases.reduce(TrendCount()) { $0 + before.totals($1, in: month) } == before.totals(in: month))
+        print("✓ Daily flags combine logged metrics, visibly drop 2 → 1 after the sleep adjustment, and skip future logs.")
+
         var later = after
         later.state.day = date(31)
         precondition(later.excluded(later.on(.sleep, date(30))!) && !later.excluded(later.on(.sleep, date(31))!))

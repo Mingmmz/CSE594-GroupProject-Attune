@@ -702,8 +702,10 @@ struct Ledger {
     func excluded(_ item: HealthLog) -> Bool {
         adjustments(item.metric, item.day).contains { $0.mode == .exclude }
     }
-    func totals(_ metric: Metric, in window: Window) -> TrendCount {
-        let logs = records(metric, in: window)
+    func totals(_ metric: Metric? = nil, in window: Window) -> TrendCount {
+        totals(for: records(metric, in: window))
+    }
+    func totals(for logs: [HealthLog]) -> TrendCount {
         let unusual = logs.filter(\.unusual)
         return TrendCount(records: logs.count, raw: unusual.count, counted: unusual.filter { !excluded($0) }.count)
     }

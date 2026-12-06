@@ -7,11 +7,15 @@ struct OverviewView: View {
     @State private var rawView = false
     @State private var metric: Metric = .sleep
     @State private var focus: Window?
+    @State private var selectedDay: Date?
     var open: (Screen) -> Void
 
     private var windows: [Window] { Ledger.windows(anchor, horizon) }
     private var totals: TrendCount { store.ledger.totals(metric, in: period) }
-    private var showingOriginal: Bool { rawView && totals.setAside > 0 }
+    private var canCompare: Bool {
+        (horizon == .month ? store.ledger.totals(in: period) : totals).setAside > 0
+    }
+    private var showingOriginal: Bool { rawView && canCompare }
     private var period: Window {
         Window(start: windows.first!.start, end: windows.last!.end,
                label: Days.text(anchor, horizon == .month ? "MMMM yyyy" : "yyyy"))
@@ -26,7 +30,10 @@ struct OverviewView: View {
             patterns
         }
         .onChange(of: horizon) { _, _ in resetSelection() }
-        .onChange(of: metric) { _, _ in resetSelection() }
+        .onChange(of: metric) { _, _ in
+            focus = nil
+            if horizon == .year { rawView = false }
+        }
         .onChange(of: store.state.day) { old, new in
             if Days.calendar.isDate(anchor, equalTo: old, toGranularity: horizon == .month ? .month : .year) {
                 anchor = new
@@ -51,10 +58,6 @@ struct OverviewView: View {
     private var trends: some View {
         Card {
             VStack(alignment: .leading, spacing: 13) {
-                OverviewSelector(title: "Health metric", options: Metric.allCases, selection: $metric,
-                                 label: \.title, icon: \.icon)
-                    .frame(maxWidth: 340)
-
                 HStack(alignment: .center) {
                     Text(period.label).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
                     Spacer(minLength: 8)
@@ -67,12 +70,23 @@ struct OverviewView: View {
                     OverviewSelector(title: "View range", options: Horizon.allCases, selection: $horizon, label: \.rawValue)
                         .frame(maxWidth: 180)
                     Spacer(minLength: 4)
-                    if totals.setAside > 0 {
+                    if canCompare {
                         Button(showingOriginal ? "Show counted" : "Show original") { rawView.toggle() }
-                            .buttonStyle(.borderless)
+                            .buttonStyle(.plain)
                             .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Theme.blue)
+                            .padding(.vertical, 8)
                     }
                 }
+
+                if horizon == .month {
+                    dayCalendar
+                    Divider()
+                }
+
+                OverviewSelector(title: "Health metric", options: Metric.allCases, selection: $metric,
+                                 label: \.title, icon: \.icon)
+                    .frame(maxWidth: 340)
                 Text(countLabel(totals))
                     .font(.headline)
                     .foregroundStyle(Theme.ink)
@@ -83,6 +97,33 @@ struct OverviewView: View {
                     monthRanges
                 } else {
                     yearTrend
+                }
+            }
+        }
+    }
+
+    private var dayCalendar: some View {
+        let ledger = store.ledger
+        let logsByDay = Dictionary(grouping: ledger.records(in: period), by: \.day)
+        return VStack(alignment: .leading, spacing: 9) {
+            Eyebrow(title: "Unusual records by day")
+            Text(showingOriginal ? "Before adjustments · Sleep, Activity and Cycle"
+                                 : "Across Sleep, Activity and Cycle. Select a day to see its records.")
+                .font(.caption).foregroundStyle(Theme.slate)
+            DailyFlagCalendar(period: period, today: store.state.day,
+                              totals: logsByDay.mapValues { ledger.totals(for: $0) },
+                              selectedDay: $selectedDay, showingOriginal: showingOriginal)
+                .frame(maxWidth: 500)
+            if let selectedDay, let logs = logsByDay[selectedDay] {
+                let count = ledger.totals(for: logs)
+                let day = Days.text(selectedDay, "EEE, MMM d")
+                let shown = showingOriginal ? count.raw : count.counted
+                Eyebrow(title: "\(day) · \(shown) flagged")
+                if !showingOriginal && count.setAside > 0 {
+                    Text("\(count.setAside) set aside").font(.caption).foregroundStyle(Theme.slate)
+                }
+                ForEach(Metric.allCases.flatMap { metric in logs.filter { $0.metric == metric } }) { log in
+                    RecordRow(log: log, ledger: ledger, showsMetric: true) { open(.record(log)) }
                 }
             }
         }
@@ -214,6 +255,7 @@ struct OverviewView: View {
 
     private func resetSelection() {
         focus = nil
+        selectedDay = nil
         rawView = false
     }
 
@@ -230,6 +272,100 @@ struct OverviewView: View {
             anchor = next
             resetSelection()
         }
+    }
+}
+
+private struct DailyFlagCalendar: View {
+    var period: Window
+    var today: Date
+    var totals: [Date: TrendCount]
+    @Binding var selectedDay: Date?
+    var showingOriginal: Bool
+
+    private let columns = Array(repeating: GridItem(.flexible(minimum: 0), spacing: 4), count: 7)
+    private let fills = [Theme.canvas, Theme.tierFills[1], Theme.tierFills[3], Theme.blue]
+
+    var body: some View {
+        let calendar = Days.calendar
+        let leading = calendar.component(.weekday, from: period.start) - 1
+        let length = calendar.range(of: .day, in: .month, for: period.start)!.count
+
+        VStack(alignment: .leading, spacing: 8) {
+            LazyVGrid(columns: columns, spacing: 4) {
+                ForEach(Days.weekdayNames, id: \.self) { weekday in
+                    Text(weekday).font(.caption2).foregroundStyle(Theme.slate)
+                        .lineLimit(1)
+                        .accessibilityHidden(true)
+                }
+                ForEach(0..<(leading + length), id: \.self) { index in
+                    if index < leading {
+                        Color.clear.frame(height: 44).accessibilityHidden(true)
+                    } else {
+                        let offset = index - leading
+                        dayCell(Days.add(period.start, offset), number: offset + 1)
+                    }
+                }
+            }
+            HStack(spacing: 5) {
+                Text("Flags").foregroundStyle(Theme.slate)
+                ForEach(fills.indices, id: \.self) { count in
+                    Text("\(count)").fontWeight(.semibold).monospacedDigit()
+                        .foregroundStyle(count >= 2 ? .white : Theme.ink)
+                        .frame(width: 19, height: 18)
+                        .background(fills[count], in: RoundedRectangle(cornerRadius: 4))
+                }
+                Spacer(minLength: 4)
+                Text("– No logs").foregroundStyle(Theme.slate)
+            }
+            .font(.caption2)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Darker cells have more flagged records, from zero to three. A dash means no logs.")
+            if !showingOriginal && totals.values.contains(where: { $0.setAside > 0 }) {
+                Text("• Set-aside records on that date").font(.caption2).foregroundStyle(Theme.slate)
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+
+    private func dayCell(_ day: Date, number: Int) -> some View {
+        let count = totals[day] ?? TrendCount()
+        let flags = showingOriginal ? count.raw : count.counted
+        let tier = min(flags, fills.count - 1)
+        let selected = selectedDay == day
+        let hasLogs = count.records > 0
+        let future = day > today
+        let adjusted = !showingOriginal && count.setAside > 0
+        let shape = RoundedRectangle(cornerRadius: 6)
+
+        return Button { selectedDay = selected ? nil : day } label: {
+            VStack(spacing: 1) {
+                Text("\(number)").font(.caption.weight(flags > 0 ? .semibold : .regular))
+                Text(future ? " " : hasLogs ? "\(flags)" : "–")
+                    .font(.caption2.monospacedDigit().weight(.semibold))
+            }
+            .foregroundStyle(tier >= 2 ? .white : hasLogs ? Theme.ink : Theme.slate)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .background(hasLogs ? fills[tier] : Color.clear, in: shape)
+            .overlay {
+                shape.strokeBorder(selected ? Theme.ink : hasLogs ? .clear : Theme.edge,
+                                   lineWidth: selected ? 2 : 1)
+            }
+            .overlay(alignment: .topTrailing) {
+                if adjusted {
+                    Circle().fill(tier >= 2 ? .white : Theme.blue)
+                        .frame(width: 5, height: 5).padding(4)
+                }
+            }
+            .contentShape(shape)
+            .opacity(future ? 0.5 : 1)
+        }
+        .buttonStyle(.plain)
+        .disabled(!hasLogs)
+        .accessibilityLabel(Days.text(day, "EEEE, MMMM d"))
+        .accessibilityValue(future ? "No logs yet" : hasLogs
+                            ? "\(flags) flagged records" + (adjusted ? ", \(count.setAside) set aside" : "")
+                            : "No logs")
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -329,6 +465,7 @@ private struct YearTrendChart: View {
 struct RecordRow: View {
     var log: HealthLog
     var ledger: Ledger
+    var showsMetric = false
     var action: () -> Void
     var body: some View {
         Button(action: action) {
@@ -336,7 +473,7 @@ struct RecordRow: View {
                 MetricGlyph(metric: log.metric)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(log.shown).font(.subheadline.weight(.semibold))
-                    Text(Days.text(log.day)).font(.caption2).foregroundStyle(Theme.slate)
+                    Text(showsMetric ? log.metric.title : Days.text(log.day)).font(.caption2).foregroundStyle(Theme.slate)
                 }
                 Spacer(minLength: 3)
                 Text(ledger.excluded(log) ? "Set aside" : log.unusual ? "Unusual" : "Typical")

@@ -87,16 +87,16 @@ extension Color {
 }
 
 enum Theme {
-    static let ink = Color(hex: 0x12302F)
-    static let slate = Color(hex: 0x4F6664)
-    static let blue = Color(hex: 0x0E7C7B)
-    static let mist = Color(hex: 0xE3F2F0)
-    static let canvas = Color(hex: 0xF5F8F7)
-    static let edge = Color(hex: 0xD5E4E1)
-    static let quiet = Color(hex: 0xE7EEEC)
+    static let ink = Color(hex: 0x202630)
+    static let slate = Color(hex: 0x555F6D)
+    static let blue = Color(hex: 0x2F4E7B)
+    static let mist = Color(hex: 0xE9EEF5)
+    static let canvas = Color(hex: 0xF5F6F8)
+    static let edge = Color(hex: 0xD7DCE3)
+    static let quiet = Color(hex: 0xE8EBEF)
     static let green = Color(red: 0.12, green: 0.37, blue: 0.32)
     static let gold = Color(red: 0.52, green: 0.31, blue: 0.07)
-    static let tierFills = [quiet, Color(hex: 0xC2E5E0), Color(hex: 0x86CBC2), Color(hex: 0x3A9A90), blue]
+    static let tierFills = [quiet, Color(hex: 0xCCD8E8), Color(hex: 0xAABDD6), Color(hex: 0x4F6E97), blue]
     static let tierLabels = ["0", "1", "2–3", "4–6", "7+"]
     static func metric(_ metric: Metric) -> Color {
         switch metric {
@@ -125,8 +125,8 @@ struct Card<Content: View>: View {
 struct Eyebrow: View {
     var title: String
     var body: some View {
-        Text(title).font(.system(size: 14, weight: .semibold, design: .rounded))
-            .foregroundStyle(Theme.blue).accessibilityAddTraits(.isHeader)
+        Text(title).font(.subheadline.weight(.semibold))
+            .foregroundStyle(Theme.ink).accessibilityAddTraits(.isHeader)
     }
 }
 
@@ -210,7 +210,7 @@ struct PageTitle: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if !kicker.isEmpty { Eyebrow(title: kicker) }
-            Text(title).font(.system(size: 34, weight: .bold, design: .rounded)).tracking(-0.4).foregroundStyle(Theme.ink)
+            Text(title).font(.largeTitle.weight(.semibold)).foregroundStyle(Theme.ink)
                 .accessibilityAddTraits(.isHeader)
             if !detail.isEmpty {
                 Text(detail).font(.subheadline).foregroundStyle(Theme.slate).fixedSize(horizontal: false, vertical: true)
@@ -313,7 +313,7 @@ struct RootView: View {
 
     private var topBar: some View {
         HStack {
-            Label("Attune", systemImage: "waveform.path").font(.system(size: 17, weight: .bold, design: .rounded))
+            Label("Attune", systemImage: "waveform.path").font(.headline)
                 .foregroundStyle(Theme.blue)
             Spacer()
             Button { open(.demo) } label: {
@@ -360,7 +360,7 @@ struct RootView: View {
                 .foregroundStyle(Theme.slate).padding(.top, 5).padding(.bottom, 4)
         }
         .padding(15).frame(width: 178)
-        .background(Theme.mist)
+        .background(Theme.canvas)
     }
     #endif
 

@@ -28,9 +28,9 @@ struct RecordView: View {
                         Spacer()
                         Badge(excluded ? "Set aside" : log.unusual ? "Unusual" : "Typical", color: excluded ? Theme.green : Theme.blue)
                     }
-                    Text(log.shown).font(.system(size: 47, weight: .semibold, design: .rounded)).tracking(-2).monospacedDigit()
-                    if log.metric == .sleep && log.day == Days.start {
-                        RecordFacts()
+                    Text(log.shown).font(.system(size: 42, weight: .semibold)).monospacedDigit()
+                    if let duration = log.sleepDuration {
+                        RecordFacts(duration: duration)
                     } else if let note = log.note {
                         Text(note).font(.caption).foregroundStyle(Theme.slate)
                     } else if log.metric == .activity {
@@ -54,6 +54,10 @@ struct RecordView: View {
                     }
                 }
             }
+            let draft = store.draft(for: log)
+            ActionButton(title: store.state.drafts.contains(where: { $0.id == draft.id }) ? "Resume correction" : "Not Typical",
+                         icon: "pencil.line") { open(.correction(draft)) }
+
             if log.metric == .sleep {
                 Card {
                     Eyebrow(title: "Recent nights")
@@ -77,17 +81,16 @@ struct RecordView: View {
                     }
                 }
             }
-            let draft = store.draft(for: log)
-            ActionButton(title: store.state.drafts.contains(where: { $0.id == draft.id }) ? "Resume correction" : "Not Typical",
-                         icon: "pencil.line") { open(.correction(draft)) }
         }
     }
 }
 
 struct RecordFacts: View {
+    var duration: String
+
     var body: some View {
         VStack(spacing: 0) {
-            fact("Duration", "5 hr 02 min")
+            fact("Duration", duration)
             fact("Bedtime", "2:10 a.m.")
             fact("Interruptions", "1")
             fact("Deep sleep", "21%")

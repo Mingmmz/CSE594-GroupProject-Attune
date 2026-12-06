@@ -267,15 +267,21 @@ struct RecordRow: View {
 struct SummaryView: View {
     @EnvironmentObject private var store: AppStore
     var open: (Screen) -> Void
+
     var body: some View {
-        PageTitle(kicker: "", title: "Summary", detail: Days.text(store.state.day, "EEEE, MMMM d"))
-        ForEach(Metric.allCases) { metric in
-            if let log = store.ledger.records(metric).last {
-                Card {
-                    RecordRow(log: log, ledger: store.ledger) { open(.record(log)) }
-                    Text(store.ledger.interpretation(log)).font(.caption).foregroundStyle(Theme.slate).padding(.top, 5)
-                }
+        let ledger = store.ledger
+        let latest = Metric.allCases.compactMap { ledger.records($0).last }
+        let (unusual, other) = latest.reduce(into: (unusual: [HealthLog](), other: [HealthLog]())) { groups, log in
+            if log.unusual && !ledger.excluded(log) {
+                groups.unusual.append(log)
+            } else {
+                groups.other.append(log)
             }
+        }
+
+        PageTitle(kicker: "", title: "Summary", detail: Days.text(store.state.day, "EEEE, MMMM d"))
+        ForEach(unusual + other) { log in
+            SummaryRecordCard(log: log, ledger: ledger) { open(.record(log)) }
         }
         if !store.state.drafts.isEmpty {
             Card {
@@ -285,6 +291,92 @@ struct SummaryView: View {
                         .padding(.top, 5)
                 }
             }
+        }
+    }
+}
+
+private struct SummaryRecordCard: View {
+    var log: HealthLog
+    var ledger: Ledger
+    var action: () -> Void
+
+    private var isSetAside: Bool { ledger.excluded(log) }
+    private var needsReview: Bool { log.unusual && !isSetAside }
+    private var status: String { isSetAside ? "Set aside" : log.unusual ? "Unusual" : "Typical" }
+
+    var body: some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(log.metric.title).font(.headline)
+                    Text(Days.text(log.day)).font(.subheadline).foregroundStyle(Theme.slate)
+                    Spacer(minLength: 8)
+                    Text(status).font(.caption.weight(.semibold))
+                        .foregroundStyle(isSetAside ? Theme.green : needsReview ? Theme.gold : Theme.slate)
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(log.shown).font(.title2.weight(.semibold)).monospacedDigit()
+                    if let duration = log.sleepDuration {
+                        Text(duration).font(.subheadline).monospacedDigit().foregroundStyle(Theme.slate)
+                    }
+                }
+                Text(ledger.interpretation(log)).font(.subheadline).foregroundStyle(Theme.slate)
+                HStack(spacing: 6) {
+                    Text(needsReview ? "Review record" : "View record")
+                    Image(systemName: "chevron.right").font(.caption2.weight(.semibold))
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(needsReview ? Theme.gold : Theme.slate)
+                .padding(.horizontal, needsReview ? 10 : 0)
+                .padding(.vertical, needsReview ? 5 : 0)
+                .background(needsReview ? Theme.gold.opacity(0.10) : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 6))
+                .padding(.top, 2)
+                .accessibilityHidden(true)
+            }
+            .foregroundStyle(Theme.ink)
+        }
+        .buttonStyle(SummaryRecordButtonStyle(highlighted: needsReview))
+        .accessibilityHint("Opens the record and its details")
+    }
+}
+
+private struct SummaryRecordButtonStyle: ButtonStyle {
+    var highlighted: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        CardBody(label: configuration.label, highlighted: highlighted, pressed: configuration.isPressed)
+    }
+
+    private struct CardBody<Label: View>: View {
+        let label: Label
+        let highlighted: Bool
+        let pressed: Bool
+        @State private var hovered = false
+        @Environment(\.isFocused) private var focused
+
+        var body: some View {
+            let shape = RoundedRectangle(cornerRadius: 11)
+            let interacting = hovered || pressed
+            let fill = highlighted ? Theme.gold.opacity(interacting ? 0.13 : 0.06)
+                : interacting ? Theme.mist : Color.white
+            let border = focused ? Theme.blue : highlighted ? Theme.gold.opacity(interacting ? 0.75 : 0.45)
+                : hovered ? Theme.blue : Theme.edge
+
+            label
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(16)
+                .background {
+                    shape.fill(.white).overlay { shape.fill(fill) }
+                }
+                .overlay {
+                    shape.strokeBorder(border, lineWidth: focused ? 2 : 1)
+                        .allowsHitTesting(false)
+                }
+                .contentShape(shape)
+                #if os(macOS)
+                .onHover { hovered = $0 }
+                #endif
         }
     }
 }

@@ -157,6 +157,7 @@ struct HealthLog: Identifiable, Equatable {
     var day: Date
     var value: Int
     var note: String? = nil
+    var sleepDuration: String? = nil
     var id: String { metric.rawValue + "-" + Days.text(day, "yyyy-MM-dd") }
     var unusual: Bool { metric.unusual(value) }
     var shown: String { metric.format(value) + (metric == .sleep ? " / 100" : "") }
@@ -183,9 +184,10 @@ enum DemoData {
                 stepCount = [5100, 4500, 3800, 3200, 3150][dayOfMonth - 26]
             }
             if Scores.recovery.contains(day) { score = 80; stepCount = 7680 }
-            let sleepNote: String? = day == Days.start ? "5 hr 02 min, 2:10 a.m. bedtime, 1 interruption, 21% deep sleep"
-                : day == Days.add(Days.start, 1) ? "Separate signal: resting heart rate above your usual range." : nil
-            logs.append(HealthLog(metric: .sleep, day: day, value: score, note: sleepNote))
+            let sleepDuration = day == Days.start ? "5 hr 02 min" : nil
+            let sleepNote = sleepDuration.map { "\($0), 2:10 a.m. bedtime, 1 interruption, 21% deep sleep" }
+                ?? (day == Days.add(Days.start, 1) ? "Separate signal: resting heart rate above your usual range." : nil)
+            logs.append(HealthLog(metric: .sleep, day: day, value: score, note: sleepNote, sleepDuration: sleepDuration))
             logs.append(HealthLog(metric: .activity, day: day, value: stepCount))
         }
         let starts: [(Int, Int, Int)] = [(1, 9, 29), (2, 7, 29), (3, 7, 28), (4, 5, 29), (5, 10, 35),

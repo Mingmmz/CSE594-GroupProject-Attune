@@ -51,7 +51,8 @@ struct OverviewView: View {
     private var trends: some View {
         Card {
             VStack(alignment: .leading, spacing: 13) {
-                OverviewSelector(title: "Health metric", options: Metric.allCases, selection: $metric, label: \.title)
+                OverviewSelector(title: "Health metric", options: Metric.allCases, selection: $metric,
+                                 label: \.title, icon: \.icon)
                     .frame(maxWidth: 340)
 
                 HStack(alignment: .center) {
@@ -237,18 +238,26 @@ private struct OverviewSelector<Option: Hashable>: View {
     var options: [Option]
     @Binding var selection: Option
     var label: KeyPath<Option, String>
+    var icon: KeyPath<Option, String>? = nil
 
     var body: some View {
         HStack(spacing: 3) {
             ForEach(options, id: \.self) { option in
                 let selected = option == selection
                 Button { selection = option } label: {
-                    Text(option[keyPath: label])
-                        .font(.subheadline.weight(selected ? .semibold : .medium))
-                        .foregroundStyle(selected ? .white : Theme.slate)
-                        .frame(maxWidth: .infinity, minHeight: 38)
-                        .background(selected ? Theme.blue : .clear, in: RoundedRectangle(cornerRadius: 6))
-                        .contentShape(Rectangle())
+                    HStack(spacing: 6) {
+                        if let icon {
+                            Image(systemName: option[keyPath: icon])
+                                .imageScale(.small)
+                                .accessibilityHidden(true)
+                        }
+                        Text(option[keyPath: label])
+                    }
+                    .font(.subheadline.weight(selected ? .semibold : .medium))
+                    .foregroundStyle(selected ? .white : Theme.slate)
+                    .frame(maxWidth: .infinity, minHeight: 38)
+                    .background(selected ? Theme.blue : .clear, in: RoundedRectangle(cornerRadius: 6))
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(selected ? .isSelected : [])

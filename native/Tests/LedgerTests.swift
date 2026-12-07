@@ -23,6 +23,17 @@ import Foundation
         precondition(after.reminder(.sleep, today) && after.coaching(.sleep, day: today).contains("deadline"))
         print("✓ Original 62 stays intact. October counted unusual: \(oldMonth.counted) → \(newMonth.counted). Last tile: 1 → 0.")
 
+        let todayWindow = Window(start: today, end: today, label: "")
+        let todayFlags = before.totals(in: todayWindow)
+        let adjustedToday = after.totals(in: todayWindow)
+        precondition(todayFlags.records == 2 && todayFlags.raw == 2 && todayFlags.counted == 2)
+        precondition(adjustedToday.records == 2 && adjustedToday.raw == 2 && adjustedToday.counted == 1)
+        precondition(adjustedToday.setAside == 1 && !after.excluded(after.on(.activity, today)!))
+        let tomorrowWindow = Window(start: date(30), end: date(30), label: "")
+        precondition(after.totals(in: tomorrowWindow).records == 0)
+        precondition(Metric.allCases.reduce(TrendCount()) { $0 + before.totals($1, in: month) } == before.totals(in: month))
+        print("✓ Daily flags combine logged metrics, visibly drop 2 → 1 after the sleep adjustment, and skip future logs.")
+
         var later = after
         later.state.day = date(31)
         precondition(later.excluded(later.on(.sleep, date(30))!) && !later.excluded(later.on(.sleep, date(31))!))
@@ -100,6 +111,33 @@ import Foundation
             precondition(Days.fromPicker(selection, using: local) == date(30))
         }
         print("✓ Date pickers preserve the same calendar day across negative and positive time zones.")
+
+        var context = Draft(metric: .cycle, anchor: date(24), start: date(24), end: date(24))
+        precondition(!context.hasContext)
+        context.toggleReason(.routine)
+        precondition(context.reason == .routine && context.note == Reason.routine.example && context.understanding != nil)
+        context.keepNote = true
+        context.toggleReason(.routine)
+        precondition(context.reason == nil && !context.hasContext && context.understanding == nil && !context.keepNote)
+        context.toggleReason(.routine)
+        context.toggleReason(.stress)
+        precondition(context.reason == .stress && context.note == Reason.stress.example)
+        context.editExplanation("My work hours changed.")
+        context.toggleReason(.stress)
+        precondition(context.reason == nil && context.hasContext && context.note == "My work hours changed.")
+        context.toggleReason(.timing)
+        precondition(context.reason == .timing && context.note == "My work hours changed.")
+        var existing = Draft(metric: .cycle, anchor: date(24), reason: .routine, note: Reason.routine.example,
+                             start: date(24), end: date(24))
+        existing.toggleReason(.routine)
+        precondition(!existing.hasContext, "Old drafts still clear their prefilled example")
+        context.editExplanation(Reason.routine.example)
+        context.toggleReason(.routine)
+        context = try JSONDecoder().decode(Draft.self, from: JSONEncoder().encode(context))
+        context.toggleReason(.routine)
+        precondition(context.reason == nil && context.note == Reason.routine.example,
+                     "Manually entered wording survives even when it exactly matches a preset")
+        print("✓ Context reasons toggle off. Prefilled examples clear or switch, and personal wording survives.")
 
         for metric in Metric.allCases {
             let anchor = metric == .cycle ? date(24) : today

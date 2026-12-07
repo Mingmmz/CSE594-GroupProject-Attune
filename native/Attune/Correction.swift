@@ -28,9 +28,9 @@ struct RecordView: View {
                         Spacer()
                         Badge(excluded ? "Set aside" : log.unusual ? "Unusual" : "Typical", color: excluded ? Theme.green : Theme.blue)
                     }
-                    Text(log.shown).font(.system(size: 47, weight: .semibold, design: .rounded)).tracking(-2).monospacedDigit()
-                    if log.metric == .sleep && log.day == Days.start {
-                        RecordFacts()
+                    Text(log.shown).font(.system(size: 42, weight: .semibold)).monospacedDigit()
+                    if let duration = log.sleepDuration {
+                        RecordFacts(duration: duration)
                     } else if let note = log.note {
                         Text(note).font(.caption).foregroundStyle(Theme.slate)
                     } else if log.metric == .activity {
@@ -54,6 +54,10 @@ struct RecordView: View {
                     }
                 }
             }
+            let draft = store.draft(for: log)
+            ActionButton(title: store.state.drafts.contains(where: { $0.id == draft.id }) ? "Resume correction" : "Not Typical",
+                         icon: "pencil.line") { open(.correction(draft)) }
+
             if log.metric == .sleep {
                 Card {
                     Eyebrow(title: "Recent nights")
@@ -77,17 +81,16 @@ struct RecordView: View {
                     }
                 }
             }
-            let draft = store.draft(for: log)
-            ActionButton(title: store.state.drafts.contains(where: { $0.id == draft.id }) ? "Resume correction" : "Not Typical",
-                         icon: "pencil.line") { open(.correction(draft)) }
         }
     }
 }
 
 struct RecordFacts: View {
+    var duration: String
+
     var body: some View {
         VStack(spacing: 0) {
-            fact("Duration", "5 hr 02 min")
+            fact("Duration", duration)
             fact("Bedtime", "2:10 a.m.")
             fact("Interruptions", "1")
             fact("Deep sleep", "21%")
@@ -114,7 +117,7 @@ struct CorrectionView: View {
     enum Phase: Int {
         case context, scope, review, applied
         var title: String {
-            switch self { case .context: "Step 1 of 3"; case .scope: "Step 2 of 3"; case .review: "Step 3 of 3"; case .applied: "Saved" }
+            switch self { case .context: "Context"; case .scope: "Dates"; case .review: "Review"; case .applied: "Saved" }
         }
         var previous: Self? { Self(rawValue: rawValue - 1) }
     }
@@ -128,13 +131,10 @@ struct CorrectionView: View {
         SheetFrame(title: phase == .applied ? "Adjustment saved" : "Not Typical",
                    subtitle: draft.metric.title + " on " + Days.text(draft.anchor),
                    back: phase == .context ? nil : { if phase == .applied { home() } else { goBack() } },
-                   close: close) {
+                   close: close, footer: AnyView(footer)) {
             if phase != .applied {
-                HStack {
-                    Eyebrow(title: phase.title)
-                    Spacer()
-                    if draft.editing { Badge("Editing saved adjustment") }
-                }
+                progress
+                if draft.editing { Badge("Editing saved adjustment") }
                 if phase == .context || phase == .review { originalRecord }
             }
             switch phase {
@@ -165,38 +165,76 @@ struct CorrectionView: View {
         }
     }
 
+    private var progress: some View {
+        HStack(spacing: 8) {
+            ForEach([Phase.context, .scope, .review], id: \.rawValue) { step in
+                let current = phase == step
+                let completed = phase.rawValue > step.rawValue
+                Label(step.title, systemImage: completed ? "checkmark.circle.fill" : "\(step.rawValue + 1).circle")
+                    .font(.subheadline.weight(current ? .semibold : .medium))
+                    .foregroundStyle(current || completed ? Theme.blue : Theme.slate)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 7)
+                    .background(current ? Theme.mist : .clear, in: RoundedRectangle(cornerRadius: 7))
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Step \(phase.rawValue + 1) of 3, \(phase.title)")
+    }
+
     private var context: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Card {
-                VStack(alignment: .leading, spacing: 9) {
-                    Text(draft.metric.contextPrompt).font(.title3.bold())
-                    ForEach(draft.metric.options) { reason in
-                        option(reason.title, icon: "lightbulb", selected: draft.reason == reason) {
-                            draft.reason = reason
-                            draft.note = reason.example
-                        }
-                    }
-                    TextField("Describe what happened…", text: $draft.note, axis: .vertical)
-                        .lineLimit(3...5)
-                        .textFieldStyle(.plain).padding(10)
-                        .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 9))
-                        .accessibilityIdentifier("correction-explanation")
-                        .onChange(of: draft.note) { _, next in
-                            if let reason = draft.reason, next != reason.example, !next.isEmpty { draft.reason = nil }
-                        }
-                    Toggle("Keep my exact wording after applying", isOn: $draft.keepNote).font(.subheadline)
+        Card {
+            Text("Add context").font(.title3.bold()).accessibilityAddTraits(.isHeader)
+            Text("Choose a reason or describe what happened in your own words.")
+                .font(.subheadline).foregroundStyle(Theme.slate)
+
+            VStack(spacing: 0) {
+                ForEach(draft.metric.options) { reason in
+                    if reason != draft.metric.options.first { Divider().padding(.horizontal, 10) }
+                    reasonRow(reason)
                 }
             }
-            if showError && draft.reason == nil && draft.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Text("Choose an example or add an explanation to continue.").font(.caption).foregroundStyle(Theme.gold)
-            }
-            ActionButton(title: "Choose dates", icon: "calendar") {
-                guard draft.reason != nil || !draft.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { showError = true; return }
-                draft.applyUnderstanding()
-                store.save(draft); showError = false; phase = .scope
-            }
-            draftActions
+            .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 9))
+
+            Text("Explanation").font(.subheadline.weight(.semibold))
+            TextField("Describe what happened…",
+                      text: Binding(get: { draft.note }, set: { draft.editExplanation($0) }), axis: .vertical)
+                .lineLimit(2...5)
+                .textFieldStyle(.plain).padding(10)
+                .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 9))
+                .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(Theme.edge).allowsHitTesting(false) }
+                .accessibilityIdentifier("correction-explanation")
+                .accessibilityLabel("Explanation")
+
+            Toggle("Keep my exact wording after applying", isOn: $draft.keepNote)
+                .font(.subheadline)
+                .disabled(draft.explanation.isEmpty)
         }
+    }
+
+    private func reasonRow(_ reason: Reason) -> some View {
+        let selected = draft.reason == reason
+        return Button { draft.toggleReason(reason) } label: {
+            HStack(spacing: 9) {
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(selected ? Theme.blue : Theme.slate)
+                    .accessibilityHidden(true)
+                Text(reason.title)
+                    .font(.subheadline.weight(selected ? .semibold : .medium))
+                Spacer(minLength: 6)
+                if selected {
+                    Text("Clear").font(.caption.weight(.semibold)).foregroundStyle(Theme.blue)
+                        .accessibilityHidden(true)
+                }
+            }
+            .padding(.horizontal, 10)
+            .frame(minHeight: 44)
+            .background(selected ? Theme.mist : .clear, in: RoundedRectangle(cornerRadius: 8))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityHint(selected ? "Clears this reason" : "Selects this reason")
     }
 
     private var scope: some View {
@@ -262,14 +300,6 @@ struct CorrectionView: View {
             } else {
                 ScopeTimeline(draft: draft, before: store.ledger, after: store.ledger.adding(draft))
             }
-            if showError, let error = draft.possibleError {
-                Text(error).font(.subheadline).foregroundStyle(Theme.gold)
-            }
-            ActionButton(title: "See AI-suggested changes", icon: "sparkles") {
-                guard draft.possibleError == nil else { showError = true; return }
-                store.save(draft); showError = false; phase = .review
-            }
-            draftActions
         }
     }
 
@@ -338,6 +368,10 @@ struct CorrectionView: View {
                 Label(Days.range(draft.start, draft.appliedEnd), systemImage: "calendar").font(.subheadline.weight(.semibold))
                 Text(draft.appliedEnd.map { "Counts again from " + Days.text(Days.add($0, 1)) + "." } ?? "Until you end it in Memory.")
                     .font(.caption).foregroundStyle(Theme.slate)
+                if !saved {
+                    Button("Edit affected dates") { phase = .scope }
+                        .buttonStyle(.plain).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.blue)
+                }
             }
             DisclosureGroup {
                 VStack(alignment: .leading, spacing: 12) {
@@ -357,29 +391,60 @@ struct CorrectionView: View {
             }
             .padding(.horizontal, 4)
             if saved {
-                ActionButton(title: "Back to Home", icon: "chart.bar.xaxis", action: home)
                 ActionButton(title: "View adjustment", icon: "tray.full", secondary: true) { open(.adjustment(draft.id)) }
-            } else {
+            }
+        }
+    }
+
+    private var footer: some View {
+        VStack(spacing: 7) {
+            switch phase {
+            case .context:
+                ActionButton(title: "Choose dates", icon: "calendar") {
+                    guard draft.hasContext else { return }
+                    draft.applyUnderstanding()
+                    store.save(draft)
+                    showError = false
+                    phase = .scope
+                }
+                .disabled(!draft.hasContext)
+                .opacity(draft.hasContext ? 1 : 0.5)
+            case .scope:
+                if showError, let error = draft.possibleError {
+                    Text(error).font(.subheadline).foregroundStyle(Theme.gold)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                ActionButton(title: "Review changes", icon: "arrow.right") {
+                    guard draft.possibleError == nil else { showError = true; return }
+                    store.save(draft)
+                    showError = false
+                    phase = .review
+                }
+            case .review:
                 ActionButton(title: draft.editing ? "Save adjustment" : "Apply adjustment", icon: "checkmark") {
                     guard draft.possibleError == nil else { phase = .scope; showError = true; return }
                     original = store.ledger
                     store.apply(draft)
                     phase = .applied
                 }
-                ActionButton(title: "Edit affected dates", icon: "calendar", secondary: true) { phase = .scope }
-                draftActions
+            case .applied:
+                ActionButton(title: "Back to Home", icon: "chart.bar.xaxis", action: home)
             }
+            if phase != .applied { draftActions }
         }
     }
 
     private var draftActions: some View {
         HStack {
-            Button("Save draft & exit") { store.save(draft); close() }.font(.caption.weight(.semibold))
+            Button("Save draft & exit") { store.save(draft); close() }
+                .buttonStyle(.plain).font(.caption.weight(.semibold)).foregroundStyle(Theme.blue)
             Spacer()
-            Button("Discard draft", role: .destructive) { confirmDiscard = true }.font(.caption)
-        }.padding(.horizontal, 2).padding(.vertical, 4)
+            Button("Discard draft", role: .destructive) { confirmDiscard = true }
+                .buttonStyle(.plain).font(.caption).foregroundStyle(Theme.slate)
+        }
+        .padding(.horizontal, 4)
+        .padding(.vertical, 6)
     }
-
 
     private func goBack() { if let previous = phase.previous { phase = previous; showError = false } }
 }

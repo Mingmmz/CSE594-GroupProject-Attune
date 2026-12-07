@@ -7,17 +7,19 @@ struct OverviewView: View {
     @State private var rawView = false
     @State private var metric: Metric = .sleep
     @State private var focus: Window?
+    @State private var selectedDay: Date?
     var open: (Screen) -> Void
 
     private var windows: [Window] { Ledger.windows(anchor, horizon) }
-    /// The original/counted switch only appears when this view has records set aside; otherwise both views are identical.
-    private var canCompare: Bool { Metric.allCases.contains { store.ledger.totals($0, in: period).setAside > 0 } }
+    private var totals: TrendCount { store.ledger.totals(metric, in: period) }
+    private var canCompare: Bool {
+        (horizon == .month ? store.ledger.totals(in: period) : totals).setAside > 0
+    }
     private var showingOriginal: Bool { rawView && canCompare }
     private var period: Window {
         Window(start: windows.first!.start, end: windows.last!.end,
                label: Days.text(anchor, horizon == .month ? "MMMM yyyy" : "yyyy"))
     }
-    private var inFocus: Window { focus ?? period }
     private var active: [Adjustment] { store.state.adjustments.filter { $0.status(on: store.state.day) == .active } }
 
     var body: some View {
@@ -25,17 +27,17 @@ struct OverviewView: View {
             PageTitle(kicker: "", title: "Overview", detail: "")
             contextStrip
             trends
-            #if os(macOS)
-            HStack(alignment: .top, spacing: 15) { eventList; patterns }
-            #else
-            eventList
             patterns
-            #endif
+        }
+        .onChange(of: horizon) { _, _ in resetSelection() }
+        .onChange(of: metric) { _, _ in
+            focus = nil
+            if horizon == .year { rawView = false }
         }
         .onChange(of: store.state.day) { old, new in
             if Days.calendar.isDate(anchor, equalTo: old, toGranularity: horizon == .month ? .month : .year) {
                 anchor = new
-                focus = nil
+                resetSelection()
             }
         }
     }
@@ -57,112 +59,204 @@ struct OverviewView: View {
         Card {
             VStack(alignment: .leading, spacing: 13) {
                 HStack(alignment: .center) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(period.label).font(.title2.bold()).tracking(-0.5)
-                    }
-                    Spacer(minLength: 3)
+                    Text(period.label).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 8)
                     Button { shift(-1) } label: { controlIcon("chevron.left") }.buttonStyle(.plain)
                         .disabled(windows.first!.start <= Days.first).accessibilityLabel("Previous period")
                     Button { shift(1) } label: { controlIcon("chevron.right") }.buttonStyle(.plain)
                         .disabled(windows.last!.end >= store.state.day).accessibilityLabel("Next period")
                 }
                 HStack(spacing: 8) {
-                    Picker("View range", selection: $horizon) {
-                        ForEach(Horizon.allCases) { Text($0.rawValue).tag($0) }
-                    }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 220)
-                        .onChange(of: horizon) { _, _ in focus = nil }
-                    Spacer(minLength: 2)
+                    OverviewSelector(title: "View range", options: Horizon.allCases, selection: $horizon, label: \.rawValue)
+                        .frame(maxWidth: 180)
+                    Spacer(minLength: 4)
                     if canCompare {
-                        Button {
-                            rawView = !showingOriginal
-                        } label: {
-                            Label(showingOriginal ? "Show counted" : "Show original", systemImage: showingOriginal ? "line.3.horizontal.decrease.circle" : "square.stack")
-                                .font(.caption.weight(.semibold)).foregroundStyle(Theme.blue)
-                                .padding(.horizontal, 9).frame(minHeight: 35)
-                                .background(Theme.mist, in: Capsule())
-                        }.buttonStyle(.plain).accessibilityHint("Switch between original and counted records")
+                        Button(showingOriginal ? "Show counted" : "Show original") { rawView.toggle() }
+                            .buttonStyle(.plain)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Theme.blue)
+                            .padding(.vertical, 8)
                     }
                 }
-                Text(showingOriginal ? "Numbers count unusual records in each period." : "Numbers count unusual records in each period. A dot means some were set aside.")
-                    .font(.caption).foregroundStyle(Theme.slate)
-                HeatMap(windows: windows, ledger: store.ledger, metric: metric, focus: focus, rawView: showingOriginal) { chosenMetric, window in
-                    metric = chosenMetric
-                    focus = focus == window ? nil : window
+
+                if horizon == .month {
+                    dayCalendar
+                    Divider()
                 }
-                HStack(spacing: 5) {
-                    ForEach(Theme.tierLabels.indices, id: \.self) { index in
-                        RoundedRectangle(cornerRadius: 3).fill(Theme.tierFills[index]).frame(width: 12, height: 12)
-                        Text(Theme.tierLabels[index]).font(.caption2.monospacedDigit()).foregroundStyle(Theme.slate)
-                        if index < Theme.tierLabels.count - 1 { Spacer().frame(width: 3) }
-                    }
-                    Spacer(minLength: 2)
-                    Text("— No logs").font(.caption2).foregroundStyle(Theme.slate)
-                }.accessibilityElement(children: .ignore)
-                    .accessibilityLabel("Color key: zero, one, two to three, four to six, or seven or more unusual records. Dash means no logs.")
+
+                OverviewSelector(title: "Health metric", options: Metric.allCases, selection: $metric,
+                                 label: \.title, icon: \.icon)
+                    .frame(maxWidth: 340)
+                Text(countLabel(totals))
+                    .font(.headline)
+                    .foregroundStyle(Theme.ink)
+                    .contentTransition(.numericText())
+                    .accessibilityAddTraits(.isHeader)
+
+                if horizon == .month {
+                    monthRanges
+                } else {
+                    yearTrend
+                }
             }
         }
     }
 
-    private var eventList: some View {
-        let events = store.ledger.records(metric, in: inFocus).filter(\.unusual).reversed()
-        return Card {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Eyebrow(title: "Unusual records")
-                    Spacer(minLength: 4)
-                    if focus != nil {
-                        Button("Clear range") { focus = nil }.font(.caption)
-                    }
+    private var dayCalendar: some View {
+        let ledger = store.ledger
+        let logsByDay = Dictionary(grouping: ledger.records(in: period), by: \.day)
+        return VStack(alignment: .leading, spacing: 9) {
+            Eyebrow(title: "Unusual records by day")
+            Text(showingOriginal ? "Before adjustments · Sleep, Activity and Cycle"
+                                 : "Across Sleep, Activity and Cycle. Select a day to see its records.")
+                .font(.caption).foregroundStyle(Theme.slate)
+            DailyFlagCalendar(period: period, today: store.state.day,
+                              totals: logsByDay.mapValues { ledger.totals(for: $0) },
+                              selectedDay: $selectedDay, showingOriginal: showingOriginal)
+                .frame(maxWidth: 500)
+            if let selectedDay, let logs = logsByDay[selectedDay] {
+                let count = ledger.totals(for: logs)
+                let day = Days.text(selectedDay, "EEE, MMM d")
+                let shown = showingOriginal ? count.raw : count.counted
+                Eyebrow(title: "\(day) · \(shown) flagged")
+                if !showingOriginal && count.setAside > 0 {
+                    Text("\(count.setAside) set aside").font(.caption).foregroundStyle(Theme.slate)
                 }
-                Picker("Records category", selection: $metric) {
-                    ForEach(Metric.allCases) { Text($0.title).tag($0) }
-                }.pickerStyle(.segmented).labelsHidden()
-                Text(focus.map { Days.range($0.start, $0.end) } ?? period.label)
-                    .font(.caption).foregroundStyle(Theme.slate)
-                if events.isEmpty {
-                    Text(store.ledger.records(metric, in: inFocus).isEmpty ? "No records in this range." : "No unusual records in this range.")
-                        .font(.subheadline).foregroundStyle(Theme.slate).padding(.vertical, 9)
-                } else {
-                    ForEach(Array(events.prefix(4))) { log in RecordRow(log: log, ledger: store.ledger) { open(.record(log)) } }
-                    if events.count > 4 {
-                        DisclosureGroup("Show all \(events.count) records") {
-                            VStack(spacing: 7) {
-                                ForEach(Array(events.dropFirst(4))) { log in RecordRow(log: log, ledger: store.ledger) { open(.record(log)) } }
-                            }.padding(.top, 6)
-                        }.font(.caption.weight(.semibold))
-                    }
+                ForEach(Metric.allCases.flatMap { metric in logs.filter { $0.metric == metric } }) { log in
+                    RecordRow(log: log, ledger: ledger, showsMetric: true) { open(.record(log)) }
                 }
             }
         }
+    }
+
+    private var monthRanges: some View {
+        VStack(spacing: 0) {
+            ForEach(windows.reversed()) { window in
+                let count = store.ledger.totals(metric, in: window)
+                Divider()
+                if count.raw > 0 {
+                    Button { select(window) } label: {
+                        rangeLabel(window, count: count, expandable: true)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(focus == window ? .isSelected : [])
+                    .accessibilityHint(focus == window ? "Hides records for this range" : "Shows records for this range")
+                } else {
+                    rangeLabel(window, count: count, expandable: false)
+                }
+                if focus == window {
+                    records(in: window).padding(.bottom, 10)
+                }
+            }
+        }
+    }
+
+    private func rangeLabel(_ window: Window, count: TrendCount, expandable: Bool) -> some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(Days.text(window.start, "MMM") + " " + window.label).font(.subheadline.weight(.semibold))
+                Text(countLabel(count, includesOriginalLabel: false))
+                    .font(.subheadline)
+                    .foregroundStyle(expandable && count.counted > 0 ? Theme.gold : Theme.slate)
+            }
+            Spacer(minLength: 8)
+            if expandable {
+                Image(systemName: focus == window ? "chevron.up" : "chevron.down")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Theme.blue)
+                    .accessibilityHidden(true)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 9)
+        .frame(minHeight: 48)
+        .background(focus == window ? Theme.mist : .clear, in: RoundedRectangle(cornerRadius: 7))
+        .contentShape(Rectangle())
+    }
+
+    private var yearTrend: some View {
+        let counts = windows.map { store.ledger.totals(metric, in: $0) }
+        return VStack(alignment: .leading, spacing: 10) {
+            Text(showingOriginal ? "Original unusual records by month" : "Unusual records counted by month")
+                .font(.subheadline).foregroundStyle(Theme.slate)
+            YearTrendChart(windows: windows, counts: counts, focus: focus, showingOriginal: showingOriginal, select: select)
+            if let focus {
+                Divider()
+                Text(focus.label + " · " + countLabel(store.ledger.totals(metric, in: focus), includesOriginalLabel: false))
+                    .font(.subheadline.weight(.semibold))
+                records(in: focus)
+            }
+        }
+    }
+
+    private func records(in window: Window) -> some View {
+        let ledger = store.ledger
+        let logs = ledger.records(metric, in: window)
+        let events = logs.filter(\.unusual).reversed()
+        return VStack(spacing: 6) {
+            if events.isEmpty {
+                Text(logs.isEmpty ? "No logs in this period." : "No unusual records in this period.")
+                    .font(.subheadline).foregroundStyle(Theme.slate)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 4)
+            } else {
+                ForEach(events.prefix(4)) { log in
+                    RecordRow(log: log, ledger: ledger) { open(.record(log)) }
+                }
+                if events.count > 4 {
+                    DisclosureGroup("Show all \(events.count) records") {
+                        ForEach(events.dropFirst(4)) { log in
+                            RecordRow(log: log, ledger: ledger) { open(.record(log)) }
+                        }.padding(.top, 5)
+                    }.font(.subheadline)
+                }
+            }
+        }
+    }
+
+    private func countLabel(_ count: TrendCount, includesOriginalLabel: Bool = true) -> String {
+        guard count.records > 0 else { return "No logs" }
+        if !showingOriginal && count.setAside > 0 {
+            return "\(count.counted) counted · \(count.setAside) set aside"
+        }
+        let value = showingOriginal ? count.raw : count.counted
+        let unit = value == 1 ? String(metric.units.dropLast()) : metric.units
+        let label = "\(value) unusual \(unit)"
+        return showingOriginal && includesOriginalLabel ? label + " before adjustments" : label
     }
 
     private var patterns: some View {
-        Card {
-            VStack(alignment: .leading, spacing: 11) {
-                Eyebrow(title: "Your usual pattern")
-                ForEach(Metric.allCases) { item in
-                    let current = store.ledger.usual(item)
-                    let baseline = store.ledger.usual(item, raw: true)
-                    HStack(alignment: .center, spacing: 7) {
-                        MetricGlyph(metric: item)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(item.stat).font(.subheadline.weight(.semibold))
-                            Text(current.used == baseline.used ? "\(current.used) \(item.units) used" : "\(current.used) of \(baseline.used) \(item.units) used").font(.caption2).foregroundStyle(Theme.slate)
-                        }
-                        Spacer(minLength: 4)
-                        VStack(alignment: .trailing, spacing: 2) {
-                            Text(item.format(current.value)).font(.subheadline.bold()).monospacedDigit()
-                            if baseline.value != current.value {
-                                Text("Original: " + item.format(baseline.value)).font(.caption2).foregroundStyle(Theme.slate)
-                            }
-                        }
+        let ledger = store.ledger
+        let current = ledger.usual(metric)
+        let baseline = ledger.usual(metric, raw: true)
+        return Card {
+            HStack(alignment: .center, spacing: 9) {
+                MetricGlyph(metric: metric)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(metric.stat).font(.subheadline.weight(.semibold))
+                    Text(current.used == baseline.used ? "\(current.used) \(metric.units) used" : "\(current.used) of \(baseline.used) \(metric.units) used")
+                        .font(.caption).foregroundStyle(Theme.slate)
+                }
+                Spacer(minLength: 4)
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text(metric.format(current.value)).font(.subheadline.bold()).monospacedDigit()
+                    if baseline.value != current.value {
+                        Text("Original: " + metric.format(baseline.value)).font(.caption).foregroundStyle(Theme.slate)
                     }
                 }
-                Divider()
-                Text(store.ledger.coaching(metric, day: store.state.day)).font(.caption).foregroundStyle(Theme.slate)
-                if store.ledger.reminder(metric, store.state.day) { Badge(metric.prompt + " paused", color: Theme.gold) }
             }
+            Text(ledger.coaching(metric, day: store.state.day)).font(.caption).foregroundStyle(Theme.slate)
+            if ledger.reminder(metric, store.state.day) { Badge(metric.prompt + " paused", color: Theme.gold) }
         }
+    }
+
+    private func select(_ window: Window) {
+        focus = focus == window ? nil : window
+    }
+
+    private func resetSelection() {
+        focus = nil
+        selectedDay = nil
+        rawView = false
     }
 
     private func controlIcon(_ name: String) -> some View {
@@ -175,77 +269,203 @@ struct OverviewView: View {
         let base = windows.first!.start
         if let next = Days.calendar.date(byAdding: unit, value: direction, to: base),
            Days.first <= next && next <= store.state.day {
-            anchor = next; focus = nil
+            anchor = next
+            resetSelection()
         }
     }
 }
 
-struct HeatMap: View {
-    var windows: [Window]
-    var ledger: Ledger
-    var metric: Metric
-    var focus: Window?
-    var rawView: Bool
-    var select: (Metric, Window) -> Void
+private struct DailyFlagCalendar: View {
+    var period: Window
+    var today: Date
+    var totals: [Date: TrendCount]
+    @Binding var selectedDay: Date?
+    var showingOriginal: Bool
+
+    private let columns = Array(repeating: GridItem(.flexible(minimum: 0), spacing: 4), count: 7)
+    private let fills = [Theme.canvas, Theme.tierFills[1], Theme.tierFills[3], Theme.blue]
 
     var body: some View {
-        if windows.count == 12 {
-            ViewThatFits(in: .horizontal) {
-                grid(windows).frame(minWidth: 540)
-                VStack(spacing: 10) {
-                    grid(Array(windows.prefix(6)))
-                    grid(Array(windows.suffix(6)))
-                }
-            }
-        } else {
-            grid(windows)
-        }
-    }
+        let calendar = Days.calendar
+        let leading = calendar.component(.weekday, from: period.start) - 1
+        let length = calendar.range(of: .day, in: .month, for: period.start)!.count
 
-    private func grid(_ slice: [Window]) -> some View {
-        VStack(spacing: 4) {
-            HStack(spacing: 4) {
-                Color.clear.frame(width: 52, height: 15).accessibilityHidden(true)
-                ForEach(slice) { segment in
-                    Text(segment.label).font(.system(size: 9, weight: .medium)).foregroundStyle(Theme.slate)
-                        .lineLimit(1).frame(maxWidth: .infinity).accessibilityHidden(true)
+        VStack(alignment: .leading, spacing: 8) {
+            LazyVGrid(columns: columns, spacing: 4) {
+                ForEach(Days.weekdayNames, id: \.self) { weekday in
+                    Text(weekday).font(.caption2).foregroundStyle(Theme.slate)
+                        .lineLimit(1)
+                        .accessibilityHidden(true)
                 }
-            }
-            ForEach(Metric.allCases) { row in
-                HStack(spacing: 4) {
-                    Text(row.title).font(.caption.weight(.medium)).lineLimit(1)
-                        .frame(width: 52, alignment: .leading)
-                    ForEach(slice) { segment in
-                        let count = ledger.totals(row, in: segment)
-                        let shown = rawView ? count.raw : count.counted
-                        let tier = TrendCount.tier(for: shown)
-                        Button { select(row, segment) } label: {
-                            Text(count.records == 0 ? "—" : "\(shown)")
-                                .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(tier >= 3 ? .white : Theme.ink)
-                                .frame(maxWidth: .infinity, minHeight: 33)
-                                .background(count.records == 0 ? Color.white : Theme.tierFills[tier], in: RoundedRectangle(cornerRadius: 6))
-                                .overlay {
-                                    RoundedRectangle(cornerRadius: 6).strokeBorder(metric == row && focus == segment ? Theme.ink : Theme.edge, lineWidth: metric == row && focus == segment ? 2 : 1)
-                                }
-                                .overlay(alignment: .topTrailing) {
-                                    if count.setAside > 0 && !rawView {
-                                        Circle().fill(tier >= 3 ? Color.white : Theme.green).frame(width: 4, height: 4).padding(4)
-                                    }
-                                }
-                        }.buttonStyle(.plain)
-                            .accessibilityLabel(row.title + ", " + Days.range(segment.start, segment.end))
-                            .accessibilityValue(count.records == 0 ? "No logs" : "\(shown) unusual records, \(count.setAside) set aside")
+                ForEach(0..<(leading + length), id: \.self) { index in
+                    if index < leading {
+                        Color.clear.frame(height: 44).accessibilityHidden(true)
+                    } else {
+                        let offset = index - leading
+                        dayCell(Days.add(period.start, offset), number: offset + 1)
                     }
                 }
             }
+            HStack(spacing: 5) {
+                Text("Flags").foregroundStyle(Theme.slate)
+                ForEach(fills.indices, id: \.self) { count in
+                    Text("\(count)").fontWeight(.semibold).monospacedDigit()
+                        .foregroundStyle(count >= 2 ? .white : Theme.ink)
+                        .frame(width: 19, height: 18)
+                        .background(fills[count], in: RoundedRectangle(cornerRadius: 4))
+                }
+                Spacer(minLength: 4)
+                Text("– No logs").foregroundStyle(Theme.slate)
+            }
+            .font(.caption2)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Darker cells have more flagged records, from zero to three. A dash means no logs.")
+            if !showingOriginal && totals.values.contains(where: { $0.setAside > 0 }) {
+                Text("• Set-aside records on that date").font(.caption2).foregroundStyle(Theme.slate)
+                    .accessibilityHidden(true)
+            }
         }
+    }
+
+    private func dayCell(_ day: Date, number: Int) -> some View {
+        let count = totals[day] ?? TrendCount()
+        let flags = showingOriginal ? count.raw : count.counted
+        let tier = min(flags, fills.count - 1)
+        let selected = selectedDay == day
+        let hasLogs = count.records > 0
+        let future = day > today
+        let adjusted = !showingOriginal && count.setAside > 0
+        let shape = RoundedRectangle(cornerRadius: 6)
+
+        return Button { selectedDay = selected ? nil : day } label: {
+            VStack(spacing: 1) {
+                Text("\(number)").font(.caption.weight(flags > 0 ? .semibold : .regular))
+                Text(future ? " " : hasLogs ? "\(flags)" : "–")
+                    .font(.caption2.monospacedDigit().weight(.semibold))
+            }
+            .foregroundStyle(tier >= 2 ? .white : hasLogs ? Theme.ink : Theme.slate)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .background(hasLogs ? fills[tier] : Color.clear, in: shape)
+            .overlay {
+                shape.strokeBorder(selected ? Theme.ink : hasLogs ? .clear : Theme.edge,
+                                   lineWidth: selected ? 2 : 1)
+            }
+            .overlay(alignment: .topTrailing) {
+                if adjusted {
+                    Circle().fill(tier >= 2 ? .white : Theme.blue)
+                        .frame(width: 5, height: 5).padding(4)
+                }
+            }
+            .contentShape(shape)
+            .opacity(future ? 0.5 : 1)
+        }
+        .buttonStyle(.plain)
+        .disabled(!hasLogs)
+        .accessibilityLabel(Days.text(day, "EEEE, MMMM d"))
+        .accessibilityValue(future ? "No logs yet" : hasLogs
+                            ? "\(flags) flagged records" + (adjusted ? ", \(count.setAside) set aside" : "")
+                            : "No logs")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+private struct OverviewSelector<Option: Hashable>: View {
+    var title: String
+    var options: [Option]
+    @Binding var selection: Option
+    var label: KeyPath<Option, String>
+    var icon: KeyPath<Option, String>? = nil
+
+    var body: some View {
+        HStack(spacing: 3) {
+            ForEach(options, id: \.self) { option in
+                let selected = option == selection
+                Button { selection = option } label: {
+                    HStack(spacing: 6) {
+                        if let icon {
+                            Image(systemName: option[keyPath: icon])
+                                .imageScale(.small)
+                                .accessibilityHidden(true)
+                        }
+                        Text(option[keyPath: label])
+                    }
+                    .font(.subheadline.weight(selected ? .semibold : .medium))
+                    .foregroundStyle(selected ? .white : Theme.slate)
+                    .frame(maxWidth: .infinity, minHeight: 38)
+                    .background(selected ? Theme.blue : .clear, in: RoundedRectangle(cornerRadius: 6))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .padding(3)
+        .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 9))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(title)
+    }
+}
+
+private struct YearTrendChart: View {
+    var windows: [Window]
+    var counts: [TrendCount]
+    var focus: Window?
+    var showingOriginal: Bool
+    var select: (Window) -> Void
+
+    private var maximum: Int { max(counts.map(displayedCount).max() ?? 0, 1) }
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            columns(windows.indices).frame(minWidth: 560)
+            VStack(spacing: 10) {
+                columns(0..<6)
+                columns(6..<12)
+            }
+        }
+    }
+
+    private func columns(_ indices: Range<Int>) -> some View {
+        HStack(spacing: 4) {
+            ForEach(indices, id: \.self) { index in
+                let window = windows[index]
+                let count = counts[index]
+                let value = displayedCount(count)
+                Button { select(window) } label: {
+                    VStack(spacing: 4) {
+                        VStack(spacing: 3) {
+                            Spacer(minLength: 0)
+                            Text(count.records == 0 ? "—" : "\(value)")
+                                .font(.caption2.weight(.medium)).monospacedDigit()
+                            RoundedRectangle(cornerRadius: 3)
+                                .fill(focus == window ? Theme.blue : Theme.blue.opacity(value > 0 ? 0.62 : 0.16))
+                                .frame(width: 16, height: count.records == 0 ? 0 : max(2, 56 * CGFloat(value) / CGFloat(maximum)))
+                        }.frame(height: 77)
+                        Text(window.label).font(.caption2.weight(.medium))
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 5)
+                    .background(focus == window ? Theme.mist : .clear, in: RoundedRectangle(cornerRadius: 6))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Days.text(window.start, "MMMM"))
+                .accessibilityValue(count.records == 0 ? "No logs" : "\(value) unusual records, \(count.setAside) set aside")
+                .accessibilityAddTraits(focus == window ? .isSelected : [])
+                .accessibilityHint(focus == window ? "Hides records for this month" : "Shows records for this month")
+            }
+        }
+    }
+
+    private func displayedCount(_ count: TrendCount) -> Int {
+        showingOriginal ? count.raw : count.counted
     }
 }
 
 struct RecordRow: View {
     var log: HealthLog
     var ledger: Ledger
+    var showsMetric = false
     var action: () -> Void
     var body: some View {
         Button(action: action) {
@@ -253,7 +473,7 @@ struct RecordRow: View {
                 MetricGlyph(metric: log.metric)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(log.shown).font(.subheadline.weight(.semibold))
-                    Text(Days.text(log.day)).font(.caption2).foregroundStyle(Theme.slate)
+                    Text(showsMetric ? log.metric.title : Days.text(log.day)).font(.caption2).foregroundStyle(Theme.slate)
                 }
                 Spacer(minLength: 3)
                 Text(ledger.excluded(log) ? "Set aside" : log.unusual ? "Unusual" : "Typical")
@@ -267,15 +487,21 @@ struct RecordRow: View {
 struct SummaryView: View {
     @EnvironmentObject private var store: AppStore
     var open: (Screen) -> Void
+
     var body: some View {
-        PageTitle(kicker: "", title: "Summary", detail: Days.text(store.state.day, "EEEE, MMMM d"))
-        ForEach(Metric.allCases) { metric in
-            if let log = store.ledger.records(metric).last {
-                Card {
-                    RecordRow(log: log, ledger: store.ledger) { open(.record(log)) }
-                    Text(store.ledger.interpretation(log)).font(.caption).foregroundStyle(Theme.slate).padding(.top, 5)
-                }
+        let ledger = store.ledger
+        let latest = Metric.allCases.compactMap { ledger.records($0).last }
+        let (unusual, other) = latest.reduce(into: (unusual: [HealthLog](), other: [HealthLog]())) { groups, log in
+            if log.unusual && !ledger.excluded(log) {
+                groups.unusual.append(log)
+            } else {
+                groups.other.append(log)
             }
+        }
+
+        PageTitle(kicker: "", title: "Summary", detail: Days.text(store.state.day, "EEEE, MMMM d"))
+        ForEach(unusual + other) { log in
+            SummaryRecordCard(log: log, ledger: ledger) { open(.record(log)) }
         }
         if !store.state.drafts.isEmpty {
             Card {
@@ -289,6 +515,92 @@ struct SummaryView: View {
     }
 }
 
+private struct SummaryRecordCard: View {
+    var log: HealthLog
+    var ledger: Ledger
+    var action: () -> Void
+
+    private var isSetAside: Bool { ledger.excluded(log) }
+    private var needsReview: Bool { log.unusual && !isSetAside }
+    private var status: String { isSetAside ? "Set aside" : log.unusual ? "Unusual" : "Typical" }
+
+    var body: some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(log.metric.title).font(.headline)
+                    Text(Days.text(log.day)).font(.subheadline).foregroundStyle(Theme.slate)
+                    Spacer(minLength: 8)
+                    Text(status).font(.caption.weight(.semibold))
+                        .foregroundStyle(isSetAside ? Theme.green : needsReview ? Theme.gold : Theme.slate)
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(log.shown).font(.title2.weight(.semibold)).monospacedDigit()
+                    if let duration = log.sleepDuration {
+                        Text(duration).font(.subheadline).monospacedDigit().foregroundStyle(Theme.slate)
+                    }
+                }
+                Text(ledger.interpretation(log)).font(.subheadline).foregroundStyle(Theme.slate)
+                HStack(spacing: 6) {
+                    Text(needsReview ? "Review record" : "View record")
+                    Image(systemName: "chevron.right").font(.caption2.weight(.semibold))
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(needsReview ? Theme.gold : Theme.slate)
+                .padding(.horizontal, needsReview ? 10 : 0)
+                .padding(.vertical, needsReview ? 5 : 0)
+                .background(needsReview ? Theme.gold.opacity(0.10) : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 6))
+                .padding(.top, 2)
+                .accessibilityHidden(true)
+            }
+            .foregroundStyle(Theme.ink)
+        }
+        .buttonStyle(SummaryRecordButtonStyle(highlighted: needsReview))
+        .accessibilityHint("Opens the record and its details")
+    }
+}
+
+private struct SummaryRecordButtonStyle: ButtonStyle {
+    var highlighted: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        CardBody(label: configuration.label, highlighted: highlighted, pressed: configuration.isPressed)
+    }
+
+    private struct CardBody<Label: View>: View {
+        let label: Label
+        let highlighted: Bool
+        let pressed: Bool
+        @State private var hovered = false
+        @Environment(\.isFocused) private var focused
+
+        var body: some View {
+            let shape = RoundedRectangle(cornerRadius: 11)
+            let interacting = hovered || pressed
+            let fill = highlighted ? Theme.gold.opacity(interacting ? 0.13 : 0.06)
+                : interacting ? Theme.mist : Color.white
+            let border = focused ? Theme.blue : highlighted ? Theme.gold.opacity(interacting ? 0.75 : 0.45)
+                : hovered ? Theme.blue : Theme.edge
+
+            label
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(16)
+                .background {
+                    shape.fill(.white).overlay { shape.fill(fill) }
+                }
+                .overlay {
+                    shape.strokeBorder(border, lineWidth: focused ? 2 : 1)
+                        .allowsHitTesting(false)
+                }
+                .contentShape(shape)
+                #if os(macOS)
+                .onHover { hovered = $0 }
+                #endif
+        }
+    }
+}
+
 struct AskView: View {
     @EnvironmentObject private var store: AppStore
     @State private var metric: Metric = .sleep
@@ -298,70 +610,150 @@ struct AskView: View {
     @FocusState private var typing: Bool
     var open: (Screen) -> Void
 
+    private var draftQuestion: String { typed.trimmingCharacters(in: .whitespacesAndNewlines) }
+
     var body: some View {
-        PageTitle(kicker: "", title: "Ask Attune", detail: "")
-        Card {
-            Picker("Category", selection: Binding(get: { metric }, set: { metric = $0; asked = nil; typedQuestion = nil })) {
-                ForEach(Metric.allCases) { Text($0.title).tag($0) }
-            }.pickerStyle(.segmented)
-            ForEach(AskAnswer.questions.indices, id: \.self) { index in
-                Button { withAnimation(.easeOut(duration: 0.2)) { asked = index; typedQuestion = nil } } label: {
-                    HStack(spacing: 9) {
-                        Image(systemName: "bubble.left").font(.subheadline)
-                        Text(AskAnswer.questions[index]).font(.subheadline.weight(.semibold)).multilineTextAlignment(.leading)
-                        Spacer(minLength: 4)
-                    }
-                    .foregroundStyle(asked == index && typedQuestion == nil ? .white : Theme.blue)
-                    .padding(.horizontal, 12).padding(.vertical, 10).frame(minHeight: 44)
-                    .background(asked == index && typedQuestion == nil ? Theme.blue : Theme.mist, in: RoundedRectangle(cornerRadius: 10))
-                }.buttonStyle(.plain)
+        VStack(alignment: .leading, spacing: 20) {
+            PageTitle(kicker: "", title: "Ask Attune", detail: "Ask about patterns, adjustments, or what to try next.")
+            OverviewSelector(title: "Health metric", options: Metric.allCases,
+                             selection: Binding(get: { metric }, set: selectMetric),
+                             label: \.title, icon: \.icon)
+                .frame(maxWidth: 340)
+
+            composer
+
+            if let index = asked {
+                answer(for: index)
             }
-            HStack(spacing: 8) {
-                TextField("Ask your own question", text: $typed, axis: .vertical)
-                    .font(.subheadline).lineLimit(1...3).focused($typing)
-                    .submitLabel(.send).onSubmit(send)
-                Button(action: send) {
-                    Image(systemName: "arrow.up.circle.fill").font(.system(size: 28))
-                        .foregroundStyle(typed.trimmingCharacters(in: .whitespaces).isEmpty ? Theme.edge : Theme.blue)
-                }.buttonStyle(.plain).accessibilityLabel("Send question")
-                .disabled(typed.trimmingCharacters(in: .whitespaces).isEmpty)
-            }
-            .padding(.leading, 12).padding(.trailing, 6).padding(.vertical, 6)
-            .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 12))
-            .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.edge) }
+
+            suggestions
         }
-        if let index = asked {
-            let ai = AskAnswer.questions.indices.contains(index) ? AskAnswer.lookup(store.ledger, metric, index) : nil
-            Card {
-                if let question = typedQuestion {
-                    Text(question).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.ink)
-                    if AskAnswer.questions.indices.contains(index) {
-                        Text("Closest question: " + AskAnswer.questions[index]).font(.caption).foregroundStyle(Theme.slate)
-                    }
-                }
-                HStack {
-                    Image(systemName: "sparkles").foregroundStyle(Theme.blue)
-                    Spacer()
-                    Badge(ai == nil ? "Rule-based" : AIUnderstanding.label)
-                }
-                Text(ai?.text ?? fallback(index)).font(.subheadline).foregroundStyle(Theme.ink)
-                    .fixedSize(horizontal: false, vertical: true)
-                ActionButton(title: "View adjustments", icon: "tray.full", secondary: true) { open(.memory) }
+        .frame(maxWidth: 640)
+        .frame(maxWidth: .infinity)
+    }
+
+    private var composer: some View {
+        HStack(spacing: 10) {
+            TextField("Ask about your \(metric.title.lowercased())", text: $typed)
+                .font(.body)
+                .textFieldStyle(.plain)
+                .focused($typing)
+                .submitLabel(.send)
+                .onSubmit(send)
+
+            Button(action: send) {
+                Image(systemName: "arrow.up").font(.body.weight(.semibold))
+                    .foregroundStyle(draftQuestion.isEmpty ? Theme.slate : .white)
+                    .frame(width: 44, height: 44)
+                    .background(draftQuestion.isEmpty ? Theme.canvas : Theme.blue,
+                                in: RoundedRectangle(cornerRadius: 9))
             }
-            .id(metric.rawValue + String(index) + (typedQuestion ?? ""))
-            .transition(.opacity)
+            .buttonStyle(.plain)
+            .accessibilityLabel("Send question")
+            .disabled(draftQuestion.isEmpty)
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, 6)
+        .padding(.vertical, 6)
+        .background(.white, in: RoundedRectangle(cornerRadius: 13))
+        .overlay {
+            RoundedRectangle(cornerRadius: 13)
+                .strokeBorder(typing ? Theme.blue : Theme.edge, lineWidth: typing ? 2 : 1)
+                .allowsHitTesting(false)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Question composer")
+    }
+
+    private var suggestions: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Eyebrow(title: "Suggested questions")
+            VStack(spacing: 0) {
+                ForEach(AskAnswer.questions.indices, id: \.self) { index in
+                    if index > 0 { Divider().padding(.horizontal, 12) }
+                    Button {
+                        asked = index
+                        typedQuestion = nil
+                        typing = false
+                    } label: {
+                        let selected = asked == index && typedQuestion == nil
+                        HStack(spacing: 12) {
+                            Text(AskAnswer.questions[index])
+                                .font(.subheadline.weight(selected ? .semibold : .medium))
+                                .multilineTextAlignment(.leading)
+                            Spacer(minLength: 4)
+                            Image(systemName: selected ? "checkmark" : "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .accessibilityHidden(true)
+                        }
+                        .foregroundStyle(selected ? Theme.blue : Theme.ink)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(asked == index && typedQuestion == nil ? .isSelected : [])
+                }
+            }
+            .background(.white, in: RoundedRectangle(cornerRadius: 12))
+            .overlay {
+                RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.edge).allowsHitTesting(false)
+            }
         }
     }
 
-    private func send() {
-        let text = typed.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        let found = AskAnswer.match(text)
-        withAnimation(.easeOut(duration: 0.2)) {
-            if let chosen = found.metric { metric = chosen }
-            typedQuestion = text
-            asked = found.question ?? -1
+    private func answer(for index: Int) -> some View {
+        let matchedQuestion = AskAnswer.questions.indices.contains(index) ? AskAnswer.questions[index] : nil
+        let ai = matchedQuestion == nil ? nil : AskAnswer.lookup(store.ledger, metric, index)
+        return Card {
+            Text(typedQuestion ?? matchedQuestion ?? "")
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
+
+            if let typedQuestion, let matchedQuestion, typedQuestion != matchedQuestion {
+                Text("Closest supported question: " + matchedQuestion)
+                    .font(.caption).foregroundStyle(Theme.slate)
+            }
+
+            Text(ai?.text ?? fallback(index))
+                .font(.body)
+                .foregroundStyle(Theme.ink)
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack {
+                Text(ai == nil ? "Rule-based" : AIUnderstanding.label)
+                    .font(.caption)
+                    .foregroundStyle(Theme.slate)
+                Spacer(minLength: 8)
+                if index == 1 {
+                    Button { open(.memory) } label: {
+                        Label("View adjustments", systemImage: "arrow.right")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Theme.blue)
+                            .padding(.vertical, 6)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
         }
+    }
+
+    private func selectMetric(_ next: Metric) {
+        guard next != metric else { return }
+        metric = next
+        asked = nil
+        typedQuestion = nil
+    }
+
+    private func send() {
+        let question = draftQuestion
+        guard !question.isEmpty else { return }
+        let match = AskAnswer.match(question)
+        if let chosen = match.metric { metric = chosen }
+        typedQuestion = question
+        asked = match.question ?? -1
         typed = ""
         typing = false
     }

@@ -54,6 +54,7 @@ svg { flex: 0 0 auto; vertical-align: middle; }
 .demo-date { display: flex; gap: 5px; align-items: center; font-size: .75rem; }
 .rail-button { justify-self: start; display: inline-flex; align-items: center; gap: 5px; border: 0; padding: 6px 0; min-height: 30px; background: transparent; font-size: .73rem; color: var(--primary); font-weight: 720; }
 .rail-button:not(:disabled):hover { text-decoration: underline; }
+.rail-button.prev-day svg { transform: scaleX(-1); }
 .reset { color: var(--muted); }
 .workspace { min-width: 0; }
 .topbar { height: 61px; padding: 0 clamp(20px, 4vw, 58px); border-bottom: 1px solid var(--line); color: var(--muted); font-size: .80rem; display: flex; align-items: center; justify-content: space-between; gap: 9px; background: #fafbfc; }

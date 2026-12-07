@@ -90,6 +90,7 @@ function shell(body) {
   const onSummary = view.name === 'summary';
   const onBrowse = view.name === 'browse' || !managing && !onSummary;
   const controls = '<div class="demo-date">' + icon('date', 15) + '<span>Demo day: <strong>' + formatDate(state.today) + '</strong></span></div>'
+    + '<button class="rail-button prev-day" data-action="back"' + (state.today <= DEMO_START ? ' disabled' : '') + '>' + icon('arrow', 15) + ' Go back one day</button>'
     + '<button class="rail-button" data-action="advance"' + (state.today >= DEMO_END ? ' disabled' : '') + '>Advance one day ' + icon('arrow', 15) + '</button>'
     + '<button class="rail-button reset" data-action="dialog" data-key="reset">' + icon('reset', 14) + ' Reset demo</button>';
   const navButton = (name, symbol, action, selected) => '<button class="nav-link' + (selected ? ' selected' : '') + '" data-action="' + action + '"' + (selected ? ' aria-current="page"' : '') + '>' + icon(symbol) + '<span>' + name + '</span></button>';
@@ -614,6 +615,13 @@ app.addEventListener('click', (event) => {
       state.today = shiftDate(state.today, 1); recordDate = ''; save();
       go(view.name, view);
       tell('Demo date advanced to ' + formatDate(state.today) + '.');
+      break;
+          case 'back':
+      if (state.today <= DEMO_START) break;
+      mobileDemoOpen = document.querySelector('.mobile-demo').open;
+      state.today = shiftDate(state.today, -1); recordDate = ''; save();
+      go(view.name, view);
+      tell('Demo date moved back to ' + formatDate(state.today) + '.');
       break;
     case 'dialog': openDialog(key); break;
     case 'close-dialog': document.querySelector('#confirm-dialog').close(); break;

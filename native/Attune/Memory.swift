@@ -111,42 +111,41 @@ struct AdjustmentView: View {
 
     var body: some View {
         if let rule = store.state.adjustments.first(where: { $0.id == id }) {
-            SheetFrame(title: rule.reason.title, subtitle: rule.metric.title,
+            SheetFrame(title: "Adjustment", subtitle: rule.metric.title,
                        back: { open(.memory) }, close: close) {
-                if let task { confirmation(rule, task) }
+                if let task {
+                    confirmation(rule, task)
+                } else {
                 Card {
                     VStack(alignment: .leading, spacing: 8) {
-                        HStack { Eyebrow(title: "Saved context"); Spacer(); Badge(rule.status(on: store.state.day).rawValue) }
-                        Text(rule.undone ? "Previously: " + rule.mode.short : rule.mode.short).font(.headline)
-                        Text(rule.note.map { "“" + $0 + "”" } ?? "Only the reason category was retained.").font(.subheadline).foregroundStyle(Theme.slate)
+                        HStack { Eyebrow(title: "Your context"); Spacer(); Badge(rule.status(on: store.state.day).rawValue) }
+                        Text(rule.reason.title).font(.headline)
+                        if let note = rule.note { Text("“" + note + "”").font(.subheadline).foregroundStyle(Theme.slate) }
+                        Label(rule.undone ? "Previously: " + rule.mode.title : rule.mode.title, systemImage: rule.mode.icon)
+                            .font(.subheadline).foregroundStyle(Theme.blue)
                         if rule.undone {
                             Text("This adjustment no longer affects any record.").font(.caption.weight(.semibold)).foregroundStyle(Theme.green)
-                        } else {
-                            Text(rule.metric.prompt + (rule.paused ? ": paused during this range." : ": usual setting.") +
-                                 (rule.askAgain ? " Reuse next time: Ask." : " Reuse next time: Off."))
-                                .font(.caption).foregroundStyle(Theme.slate)
+                        } else if rule.paused {
+                            Label(rule.metric.prompt + " paused", systemImage: "bell.slash").font(.subheadline).foregroundStyle(Theme.blue)
                         }
                     }
                 }
+                ScopeTimeline(draft: rule.editableDraft(), before: store.ledger, after: store.ledger, adjustment: rule)
                 if let previous {
                     ChangePreview(draft: rule.editableDraft(), before: previous, after: store.ledger)
                 }
                 actionList(rule)
-                ScopeTimeline(draft: rule.editableDraft(), before: store.ledger, after: store.ledger, adjustment: rule)
-                Card {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Eyebrow(title: "Overlapping reasons")
-                        let neighbors = store.ledger.overlapping(rule)
-                        if neighbors.isEmpty {
-                            Text("No other adjustments overlap the effective dates.").font(.caption).foregroundStyle(Theme.slate)
-                        }
-                        ForEach(neighbors) { item in
-                            AdjustmentRow(rule: item, day: store.state.day) { open(.adjustment(item.id)) }
-                        }
-                        if !neighbors.isEmpty {
-                            Text("Each reason keeps its own dates.").font(.caption).foregroundStyle(Theme.slate)
+                let neighbors = store.ledger.overlapping(rule)
+                if !neighbors.isEmpty {
+                    Card {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Eyebrow(title: "Overlapping reasons")
+                            ForEach(neighbors) { item in
+                                AdjustmentRow(rule: item, day: store.state.day) { open(.adjustment(item.id)) }
+                            }
                         }
                     }
+                }
                 }
             }
             .id(task?.rawValue ?? "details")
@@ -170,7 +169,7 @@ struct AdjustmentView: View {
                 }
                 if canEnd(rule) {
                     ActionButton(title: "End early", icon: "stop.circle", secondary: true) {
-                        newDate = min(rule.end ?? Days.lastEditable, Days.add(store.state.day, 1)); task = .end
+                        newDate = store.state.day; task = .end
                     }
                 }
                 ActionButton(title: "Undo correction", icon: "arrow.uturn.backward", secondary: true) { task = .undo }
@@ -181,36 +180,28 @@ struct AdjustmentView: View {
         }
     }
 
-    private func canEnd(_ rule: Adjustment) -> Bool {
-        rule.status(on: store.state.day) == .active && (rule.end.map { $0 > store.state.day } ?? true)
-    }
+    private func canEnd(_ rule: Adjustment) -> Bool { rule.canEnd(on: store.state.day) }
 
     private func confirmation(_ rule: Adjustment, _ choice: Task) -> some View {
         Card {
-            VStack(alignment: .leading, spacing: 9) {
-                Eyebrow(title: "Confirm change")
-                Text(choice.rawValue).font(.headline)
+            VStack(alignment: .leading, spacing: 10) {
+                Text(choice.rawValue).font(.title3.bold())
                 switch choice {
                 case .extend:
                     if let end = rule.end {
                         DatePicker("New end date (included)", selection: dateSelection,
                                    in: Days.toPicker(Days.add(end, 1))...Days.toPicker(Days.lastEditable), displayedComponents: .date)
-                        Text("Same context and reminder for the added dates.").font(.caption).foregroundStyle(Theme.slate)
+                            .font(.subheadline)
+                        body("Same context and reminder for the added dates.")
                     }
                 case .end:
-                    let first = max(Days.add(rule.start, 1), store.state.day)
-                    let last = min(Days.add(store.state.day, 1), rule.end ?? Days.lastEditable)
-                    Picker("Resume usual settings on", selection: $newDate) {
-                        if first < last { Text(Days.text(first) + " (includes today’s log)").tag(first) }
-                        Text(Days.text(last) + " (after today’s log)").tag(last)
-                    }
-                    Text("Counts again from " + Days.text(newDate) + ". Earlier dates stay set aside.")
-                        .font(.caption).foregroundStyle(Theme.slate)
+                    let today = store.state.day
+                    let kept = rule.mode == .exclude ? " stay set aside." : " keep this adjustment."
+                    body("Counts as usual from today, " + Days.text(today) + ". " + Days.range(rule.start, Days.add(today, -1)) + kept)
                 case .undo:
-                    Text("All dates count as before. The entry stays in history as undone.")
-                        .font(.caption).foregroundStyle(Theme.slate)
+                    body("All dates count as before. The entry stays in history as undone.")
                 case .clear:
-                    Text("Removes your exact wording. Reason and dates stay.").font(.caption).foregroundStyle(Theme.slate)
+                    body("Removes your saved explanation. Reason and dates stay.")
                 }
                 ActionButton(title: choice == .extend ? "Save new end date" : "Confirm " + choice.rawValue.lowercased(), icon: "checkmark") {
                     resolve(rule, choice)
@@ -218,6 +209,11 @@ struct AdjustmentView: View {
                 Button("Cancel") { task = nil }.font(.caption.weight(.semibold))
             }
         }
+    }
+
+    /// One text style for every confirmation, so the card reads as a title, a sentence and a button.
+    private func body(_ text: String) -> some View {
+        Text(text).font(.subheadline).foregroundStyle(Theme.ink).fixedSize(horizontal: false, vertical: true)
     }
 
     private func resolve(_ rule: Adjustment, _ choice: Task) {

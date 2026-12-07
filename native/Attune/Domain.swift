@@ -100,7 +100,7 @@ enum Reason: String, Codable, CaseIterable, Identifiable {
     }
     var example: String {
         switch self {
-        case .deadline: "I’ve been staying up late since Monday to meet a Friday deadline."
+        case .deadline: "I’ve been staying up late to meet a Friday deadline."
         case .travel: "Travel temporarily changed my routine."
         case .care: "I was up during the night caring for someone."
         case .injury: "I’m recovering from a leg injury and walking less than usual."
@@ -224,10 +224,11 @@ struct Draft: Identifiable, Codable, Equatable {
     var aiSkipped: Bool? = nil
 
     var sampleReason: Reason {
-        reason ?? metric.options.first { r in r.keywords.contains { note.localizedCaseInsensitiveContains($0) } } ?? .other
+        if let reason, reason != .other { return reason }
+        return metric.options.first { r in r.keywords.contains { note.localizedCaseInsensitiveContains($0) } } ?? .other
     }
 
-    var hasContext: Bool { reason != nil || !explanation.isEmpty }
+    var hasContext: Bool { (reason != nil && reason != .other) || !explanation.isEmpty }
 
     var explanation: String { note.trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -268,7 +269,14 @@ struct Draft: Identifiable, Codable, Equatable {
     }
 
     /// Claude's latest reading: after the person's reply if they gave one, otherwise of the explanation alone.
-    var claudeSummary: String? { chosenAnswer?.summary ?? understanding?.summary }
+    var claudeSummary: String? { chosenAnswer.flatMap { $0.pickStart ? nil : $0.summary } ?? understanding?.summary }
+
+    /// What Claude currently suggests (after the person's reply, if any), while it still belongs to the current explanation.
+    var suggestion: (reason: Reason, mode: CorrectionMode, start: Date, end: Date?)? {
+        guard aiNote == note, let ai = understanding else { return nil }
+        if let reply = chosenAnswer { return (reply.reason, reply.mode, reply.start, reply.end) }
+        return (ai.reason, ai.mode, ai.start, ai.end)
+    }
 
     /// Claude's follow-up question while it is still unanswered for the current explanation.
     var openQuestion: String? {
@@ -290,6 +298,18 @@ struct Draft: Identifiable, Codable, Equatable {
         guard aiNote == note, understanding?.options.contains(reply) == true else { return }
         reason = reply.reason; mode = reply.mode; start = reply.start; end = reply.end
         aiAnswer = reply.answer; aiSkipped = nil
+    }
+
+    /// Whether the draft still has exactly Claude's suggested dates and handling, so Claude's rationale still describes it.
+    var followsSuggestion: Bool {
+        guard let ai = suggestion, aiSkipped != true else { return false }
+        return ai.start == start && ai.end == end && ai.mode == mode
+    }
+
+    /// Puts Claude's current suggestion back after the person returns from adjusting it themselves.
+    mutating func restoreSuggestion() {
+        guard let ai = suggestion else { return }
+        reason = ai.reason; mode = ai.mode; start = ai.start; end = ai.end
     }
 
     /// The person sets the dates themselves; Claude's question is put away and nothing else changes.
@@ -323,10 +343,14 @@ struct AIAnswer: Equatable {
     var summary: String
     var start: Date
     var end: Date?
+    /// A reply the app adds itself: it keeps Claude's reading and sends the person to choose an earlier start.
+    var pickStart = false
 }
 
 /// Real Claude Opus 5.5 output (effort low, structured JSON), generated once on 2026-12-02 and stored here so the
 /// demo runs offline. The app looks up an exact explanation for a given record; anything else uses the keyword fallback.
+/// The three Oct 29 sleep examples were regenerated on 2026-12-07 with the recent sleep scores in the prompt: for them,
+/// `summary` holds Claude's one-sentence rationale linking what the person said to their data (rationale.json, round 4).
 /// Claude Opus 5.5 answers to the Ask Attune questions, generated in advance from the same facts the app shows.
 /// An answer applies only on the same day with exactly the same adjustments for that metric; otherwise Ask Attune uses its rule-based text.
 struct AskAnswer: Equatable {
@@ -374,8 +398,6 @@ struct AskAnswer: Equatable {
                   text: "This month you had 8 unusual sleep nights, but 4 of them, Oct 26 to 29, are set aside for your work deadline, so 4 still count. Without those nights your usual score is 80, versus 78 with them. Scores have dipped each night since Oct 26, from 68 to 62."),
         AskAnswer(metric: .sleep, day: Days.make(2026, 10, 29), signature: "deadline/exclude/2026-10-26/2026-10-30", question: 1,
                   text: "Your Work deadline adjustment sets aside Oct 26 to Oct 29, so your usual sleep score is 80 from 26 nights instead of 78 from 30. October now counts 4 unusual nights instead of 8. Those four records still stay in your history, just left out of trends."),
-        AskAnswer(metric: .sleep, day: Days.make(2026, 10, 29), signature: "deadline/exclude/2026-10-26/2026-10-30", question: 2,
-                  text: "Your work deadline adjustment runs through Oct 30, so tonight's record will also be set aside, and your usual score stays at 80. Since your scores have dipped each night this week, a simple wind-down routine, like stepping away from work an hour before bed, might be worth trying as the deadline wraps up."),
         AskAnswer(metric: .sleep, day: Days.make(2026, 10, 29), signature: "travel/exclude/2026-10-29/open", question: 0,
                   text: "This month you've had 8 unusual nights, and the last four in a row slipped steadily from 68 on Oct 26 to 62 on Oct 29. Tonight's 62 is set aside for travel, so 7 still count and your usual score holds at 78. A wind-down routine while traveling might help."),
         AskAnswer(metric: .sleep, day: Days.make(2026, 10, 29), signature: "travel/exclude/2026-10-29/open", question: 1,
@@ -388,6 +410,14 @@ struct AskAnswer: Equatable {
                   text: "Your Caregiving adjustment sets aside tonight's record, Oct 29 at 62, so your usual sleep score stays 78, now from 29 nights instead of 30. October's unusual count drops from 8 to 7, and 2026's from 52 to 51, while the original record stays in your history."),
         AskAnswer(metric: .sleep, day: Days.make(2026, 10, 29), signature: "care/exclude/2026-10-29/open", question: 2,
                   text: "Your scores have dipped below 70 for four nights running, and tonight's 62 is set aside for caregiving, so your usual score stays at 78. You could add a short note on each caregiving night about wake-ups or bedtime changes. Over time those notes may show which nights hit your sleep hardest."),
+        AskAnswer(metric: .sleep, day: Days.make(2026, 10, 29), signature: "travel/exclude/2026-10-26/open", question: 0,
+                  text: "October had 8 unusual sleep nights, and 4 of those, Oct 26 to 29, are set aside under your Travel adjustment, so 4 still count. With those travel nights left out, your usual sleep score is 80 instead of 78. Oct 23, at 67, is the one unusual night before your trip."),
+        AskAnswer(metric: .sleep, day: Days.make(2026, 10, 29), signature: "travel/exclude/2026-10-26/open", question: 1,
+                  text: "Your travel adjustment sets aside Oct 26 through Oct 29, so your usual sleep score is 80 from 26 nights instead of 78 from 30. October now counts 4 unusual nights instead of 8, and 2026 counts 48 instead of 52. Those four nights still stay in your history."),
+        AskAnswer(metric: .sleep, day: Days.make(2026, 10, 29), signature: "care/exclude/2026-10-26/open", question: 0,
+                  text: "This October had 8 unusual sleep records, and 4 of them, Oct 26 through 29, are set aside for caregiving, so 4 still count. Your usual score is 80 with those nights left out, or 78 without adjustments. Outside that stretch, Oct 23 at 67 was your only other recent low night."),
+        AskAnswer(metric: .sleep, day: Days.make(2026, 10, 29), signature: "care/exclude/2026-10-26/open", question: 1,
+                  text: "Your caregiving adjustment sets aside the four nights from Oct 26 onward, so your usual sleep score is 80 from 26 nights instead of 78 from 30. October unusual records drop from 8 to 4 still counted, and 2026 from 52 to 48. Those original records stay in your history unchanged."),
         AskAnswer(metric: .activity, day: Days.make(2026, 10, 29), signature: "", question: 0,
                   text: "This month has 8 unusual days so far, and the last four in a row have dropped steadily, from 5,100 steps on Oct 26 to 3,200 today, well below your usual 7,661. If something like travel or a busy stretch explains it, adding a note will help keep your trends meaningful."),
         AskAnswer(metric: .activity, day: Days.make(2026, 10, 29), signature: "", question: 1,
@@ -398,20 +428,14 @@ struct AskAnswer: Equatable {
                   text: "October has 8 unusual days below 6,000 steps, with a run of four from Oct 26 to today, dropping from 5,100 to 3,200 steps. Today is set aside for injury recovery, so your usual daily steps sit at 7,814 instead of 7,661. If Oct 26 to 28 were also recovery days, you could add a note to them."),
         AskAnswer(metric: .activity, day: Days.make(2026, 10, 29), signature: "injury/exclude/2026-10-29/open", question: 1,
                   text: "Your injury recovery adjustment sets aside today's 3,200 steps, so your usual daily steps read 7,814 from 29 days instead of 7,661 from 30 days. It also drops October's counted unusual records from 8 to 7, while the original record stays in your history."),
-        AskAnswer(metric: .activity, day: Days.make(2026, 10, 29), signature: "injury/exclude/2026-10-29/open", question: 2,
-                  text: "Since you're recovering from an injury, today's 3,200 steps is set aside and stays out of your usual 7,814-step count. You could keep adding the injury context as low days come, and when you feel ready, check whether Oct 26 to 28 also belong in that recovery period."),
         AskAnswer(metric: .activity, day: Days.make(2026, 10, 29), signature: "travel/exclude/2026-10-29/open", question: 0,
                   text: "October has 8 unusual days in your original logs, with four in a row from Oct 26 to Oct 29, each lower than the last. Today's 3,200 steps is set aside for travel, so your usual is now 7,814 steps from 29 days, just under your 8,000 goal."),
         AskAnswer(metric: .activity, day: Days.make(2026, 10, 29), signature: "travel/exclude/2026-10-29/open", question: 1,
                   text: "Your travel adjustment sets aside today's 3,200 steps, so your usual daily steps read 7,814 from 29 days instead of 7,661 from 30. October now counts 7 unusual records instead of 8, and 2026 counts 42 instead of 43. Today's original record stays in your history."),
-        AskAnswer(metric: .activity, day: Days.make(2026, 10, 29), signature: "travel/exclude/2026-10-29/open", question: 2,
-                  text: "You've been under 6,000 steps since Oct 26, and today's 3,200 is set aside as travel, so your usual is 7,814 steps. While you're away, you could try a short walk near where you're staying or take stairs when you can. Once you're home, aim to ease back toward your 8,000-step goal."),
         AskAnswer(metric: .activity, day: Days.make(2026, 10, 29), signature: "busy/exclude/2026-10-26/2026-11-01", question: 0,
                   text: "This month had 8 unusual days, and 4 of them, Oct 26 to 29, are set aside under your busy schedule adjustment, so 4 still count. Without them your usual is 8,201 steps, above your 8,000 goal. Those set-aside days stay in your history, just outside the trend."),
         AskAnswer(metric: .activity, day: Days.make(2026, 10, 29), signature: "busy/exclude/2026-10-26/2026-11-01", question: 1,
                   text: "Your Busy schedule adjustment sets aside Oct 26 to 29, so your usual daily steps read 8,201 from 26 days instead of 7,661 from 30. October now counts 4 unusual records instead of 8, though all original records stay in your history."),
-        AskAnswer(metric: .activity, day: Days.make(2026, 10, 29), signature: "busy/exclude/2026-10-26/2026-11-01", question: 2,
-                  text: "Your busy-schedule adjustment runs through November 1, so these low days stay in your history but don't drag down your usual 8,201 steps. While things are hectic, you could try short walks between commitments, then aim to get back toward your 8,000-step goal once the week eases."),
         AskAnswer(metric: .cycle, day: Days.make(2026, 10, 29), signature: "", question: 0,
                   text: "Your October 24 cycle came after 22 days, shorter than your usual 28 and outside the 26–32 day range, while your previous five were each 29 days. It's still counted in your trends. If you know something that might explain it, you could keep it counted and add a note for context."),
         AskAnswer(metric: .cycle, day: Days.make(2026, 10, 29), signature: "", question: 1,
@@ -422,20 +446,168 @@ struct AskAnswer: Equatable {
                   text: "This month's standout is your Oct 24 cycle at 22 days, which is outside the 26 to 32 day range. You set it aside as a routine change, so it stays in your history but isn't counted, and your usual interval is 29 days from 5 intervals."),
         AskAnswer(metric: .cycle, day: Days.make(2026, 10, 29), signature: "routine/exclude/2026-10-24/2026-10-24", question: 1,
                   text: "Your Oct 24 interval of 22 days is set aside as a routine change, so your usual cycle interval is 29 days from 5 intervals instead of 28 days from 6. October now has 0 unusual records still counted, and 2026 has 1. The original record stays in your history."),
-        AskAnswer(metric: .cycle, day: Days.make(2026, 10, 29), signature: "routine/exclude/2026-10-24/2026-10-24", question: 2,
-                  text: "Since you set aside your 22-day interval on Oct 24 as a routine change, you could add a short note about what changed so the context stays clear later. Your usual interval is still 29 days, so watching whether your next cycle lands near that can show if things have settled."),
         AskAnswer(metric: .cycle, day: Days.make(2026, 10, 29), signature: "stress/keep/2026-10-24/2026-10-24", question: 0,
                   text: "Your Oct 24 cycle came after 22 days, shorter than your usual 28 and outside the 26–32 day range, so it's flagged as unusual. You added a note about a stressful period and chose to keep it counted, so it still shapes your trends with that context attached."),
         AskAnswer(metric: .cycle, day: Days.make(2026, 10, 29), signature: "stress/keep/2026-10-24/2026-10-24", question: 1,
                   text: "Your Oct 24 cycle of 22 days now carries a \"Stressful period\" note, but it's still counted, so October keeps 1 unusual record and 2026 keeps 2. Your usual interval stays at 28 days from 6 intervals, and the original log is unchanged."),
-        AskAnswer(metric: .cycle, day: Days.make(2026, 10, 29), signature: "stress/keep/2026-10-24/2026-10-24", question: 2,
-                  text: "Your Oct 24 cycle of 22 days stays counted, with a note that it fell during a stressful period, so your usual interval remains 28 days. You could keep logging your next start date and see whether it returns to your recent 29-day pattern, adding a note if stress continues."),
         AskAnswer(metric: .cycle, day: Days.make(2026, 10, 29), signature: "timing/keep/2026-10-24/2026-10-24", question: 0,
                   text: "Your Oct 24 cycle came after 22 days, shorter than your steady run of 29-day intervals since June. You marked it as a one-off change and chose to count it with a note, so it still shows as unusual this month, and your usual interval stays at 28 days."),
         AskAnswer(metric: .cycle, day: Days.make(2026, 10, 29), signature: "timing/keep/2026-10-24/2026-10-24", question: 1,
                   text: "Your one adjustment marks the 22-day interval on Oct 24 as a one-off cycle change, but you chose to count it with a note, so it still counts. Your usual interval stays at 28 days from 6 intervals, and October still shows 1 unusual record, with 2 so far in 2026. Your original logs are unchanged."),
+        // ASK-ANSWERS round 3: claude-opus-5-5, generated 2026-12-07. Every chip and follow-up reply state; the tips question (2)
+        // for adjusted states uses the person's context (reason, explanation, reply). Two cycle answers hand-edited ("stays" -> "is now").
+        AskAnswer(metric: .sleep, day: Days.make(2026, 10, 29), signature: "deadline/exclude/2026-10-26/2026-10-30", question: 2,
+                  text: "Since your deadline wraps up Friday, try setting a firm stop time for work tonight so you can wind down before bed. After Friday, check that your adjustment ends on October 30 as planned, and add a note if your sleep takes a few nights to settle back."),
+        AskAnswer(metric: .sleep, day: Days.make(2026, 10, 29), signature: "deadline/exclude/2026-10-28/2026-10-30", question: 0,
+                  text: "This October has 8 unusual nights, with 6 still counted after setting aside Oct 28 and 29 for your work deadline. Since the late nights began Oct 28, the low scores on Oct 23, 26 and 27 came before them and still count, so it may be worth noting what was different those nights."),
+        AskAnswer(metric: .sleep, day: Days.make(2026, 10, 29), signature: "deadline/exclude/2026-10-28/2026-10-30", question: 1,
+                  text: "Your work deadline adjustment sets aside Oct 28 and 29 (scores 64 and 62), so your usual sleep score is 79 from 28 nights instead of 78 from 30. October now counts 6 unusual nights instead of 8, and both nights stay in your history."),
+        AskAnswer(metric: .sleep, day: Days.make(2026, 10, 29), signature: "deadline/exclude/2026-10-28/2026-10-30", question: 2,
+                  text: "Since the deadline ends Friday, you could plan a wind-down the night after it to get back to your usual bedtime. Because the late nights started Oct 28, consider adding a note to Oct 26 and 27 about what else was going on, and let the set-aside end on Oct 30 as planned."),
+        AskAnswer(metric: .sleep, day: Days.make(2026, 10, 29), signature: "deadline/exclude/2026-10-29/2026-10-29", question: 0,
+                  text: "Your sleep scores dipped below 70 on Oct 26, 27 and 28, and tonight's 62 is set aside for your work deadline, so your usual score stays at 78. Since you said tonight was the only late night, the earlier dip may be worth a note of its own if something else was going on."),
+        AskAnswer(metric: .sleep, day: Days.make(2026, 10, 29), signature: "deadline/exclude/2026-10-29/2026-10-29", question: 1,
+                  text: "Your one adjustment sets aside tonight's score of 62 for the work deadline, so your usual sleep score stays 78, now from 29 nights instead of 30. October's unusual records drop from 8 to 7 counted, and the 2026 count from 52 to 51, while the original record stays in your history."),
+        AskAnswer(metric: .sleep, day: Days.make(2026, 10, 29), signature: "deadline/exclude/2026-10-29/2026-10-29", question: 2,
+                  text: "Since the deadline ends Friday, you could plan a fixed wind-down time tonight and tomorrow so late work doesn't stretch further. You might also add a note to Oct 26 to 28 if something else was going on, and review whether to keep the Oct 29 adjustment once the deadline passes."),
+        AskAnswer(metric: .sleep, day: Days.make(2026, 10, 29), signature: "travel/exclude/2026-10-26/open", question: 2,
+                  text: "Since travel has shifted your routine, try keeping a familiar wind-down habit and a steady bedtime wherever you are, even if the time zone or schedule differs. Once you're home and settled, consider ending the travel adjustment so your trends reflect your usual nights again."),
+        AskAnswer(metric: .sleep, day: Days.make(2026, 10, 29), signature: "travel/exclude/2026-10-26/2026-10-29", question: 0,
+                  text: "Four of your eight unusual October nights fall in your Oct 26 to Oct 29 travel stretch, which is set aside, so your usual score is 80 rather than 78. Outside travel, only Oct 23 dipped below 70. Since you're home tomorrow, the next few nights will show whether your routine settles back in."),
+        AskAnswer(metric: .sleep, day: Days.make(2026, 10, 29), signature: "travel/exclude/2026-10-26/2026-10-29", question: 1,
+                  text: "Your travel adjustment sets aside Oct 26 to Oct 29, so those four low nights stay in your history but aren't counted. That lifts your usual sleep score from 78 across 30 nights to 80 across 26, and leaves 4 of October's 8 unusual nights counted. Since you're home tomorrow, new nights will count normally again."),
+        AskAnswer(metric: .sleep, day: Days.make(2026, 10, 29), signature: "travel/exclude/2026-10-26/2026-10-29", question: 2,
+                  text: "Since you're home tomorrow, you could end the travel adjustment after tonight so your first nights back count normally again. Once home, try returning to your usual bedtime and wake time right away, and add a quick note if the first night back still feels off."),
+        AskAnswer(metric: .sleep, day: Days.make(2026, 10, 29), signature: "travel/exclude/2026-10-26/2026-11-01", question: 0,
+                  text: "Your October has 8 unusual nights, but 4 of them (Oct 26 to 29) fall within your travel adjustment, so only 4 still count and your usual score is 80 rather than 78. Those travel nights stay in your history, and the set-aside ends after Sunday, Nov 1, when you expect your routine back."),
+        AskAnswer(metric: .sleep, day: Days.make(2026, 10, 29), signature: "travel/exclude/2026-10-26/2026-11-01", question: 1,
+                  text: "Your travel adjustment sets aside Oct 26 to Nov 1, so the four low nights so far stay in your history but aren't counted. That keeps your usual sleep score at 80 from 26 nights instead of 78 from 30, and October's counted unusual records drop from 8 to 4."),
+        AskAnswer(metric: .sleep, day: Days.make(2026, 10, 29), signature: "travel/exclude/2026-10-26/2026-11-01", question: 2,
+                  text: "While you're away, try keeping a consistent bedtime and wake time where you can, and jot a quick note on nights that feel especially off. Your adjustment ends after Sunday, Nov 1, so check that week's scores to see whether your routine has settled back before extending it."),
+        AskAnswer(metric: .sleep, day: Days.make(2026, 10, 29), signature: "care/exclude/2026-10-26/open", question: 2,
+                  text: "Since you're up at night caregiving, a short nap or a slightly earlier bedtime when someone else can cover could ease the strain. Your caregiving adjustment is still open from Oct 26, so you might jot down which nights you were up and end it once your nights settle."),
+        AskAnswer(metric: .sleep, day: Days.make(2026, 10, 29), signature: "care/exclude/2026-10-29/2026-10-29", question: 0,
+                  text: "This October you've had 8 unusual nights, with scores sliding from 68 on Oct 26 to 62 tonight. Since caregiving was only tonight, the earlier dip from Oct 26 to Oct 28 is still counted. Tonight's 62 is set aside, so your usual score stays at 78 from 29 nights."),
+        AskAnswer(metric: .sleep, day: Days.make(2026, 10, 29), signature: "care/exclude/2026-10-29/2026-10-29", question: 1,
+                  text: "Your Caregiving adjustment sets aside only tonight's score of 62 on Oct 29, so it stays in your history but isn't counted. Your usual score stays 78, now from 29 nights instead of 30, and October's counted unusual records drop from 8 to 7. The lower scores on Oct 26 to 28 still count."),
+        AskAnswer(metric: .sleep, day: Days.make(2026, 10, 29), signature: "care/exclude/2026-10-29/2026-10-29", question: 2,
+                  text: "Since the caregiving was just tonight, keeping only Oct 29 set aside fits, and the earlier dips from Oct 26 to 28 stay counted. You could add a short note to those nights if something else was going on, and try an earlier wind-down or a short rest tomorrow to catch up."),
+        AskAnswer(metric: .activity, day: Days.make(2026, 10, 29), signature: "injury/exclude/2026-10-29/open", question: 2,
+                  text: "Since your leg injury is keeping your steps low, you could extend the injury recovery adjustment back to Oct 26, when the dip seems to have started, so those days don't skew your trends. You might also jot a short note when you're back to normal walking, then end the adjustment."),
+        AskAnswer(metric: .activity, day: Days.make(2026, 10, 29), signature: "injury/exclude/2026-10-26/open", question: 0,
+                  text: "Since Monday, Oct 26, your steps have dropped each day, from 5,100 to 3,200, and those four days are set aside for your injury recovery. That keeps your usual at 8,201 steps instead of 7,661, and leaves 4 of October's 8 unusual records counted. Before Monday, most days were at or above your 8,000-step goal."),
+        AskAnswer(metric: .activity, day: Days.make(2026, 10, 29), signature: "injury/exclude/2026-10-26/open", question: 1,
+                  text: "Your injury recovery adjustment sets aside Oct 26 through today, so your usual daily steps read 8,201 from 26 days instead of 7,661 from 30. October now counts 4 unusual records instead of 8, and those days stay in your history. Since you're unsure how long recovery will last, you can update the end date later."),
+        AskAnswer(metric: .activity, day: Days.make(2026, 10, 29), signature: "injury/exclude/2026-10-26/open", question: 2,
+                  text: "Since you're not sure how long recovery will last, you could keep the Injury recovery adjustment open and check in weekly, ending it once your steps feel steady again. A quick note on days that feel better or harder can also help you see how your recovery is going when you look back."),
+        AskAnswer(metric: .activity, day: Days.make(2026, 10, 29), signature: "injury/exclude/2026-10-15/open", question: 0,
+                  text: "October had 8 unusual days in your original logs, but only 2 still count because your injury recovery adjustment sets aside everything from Oct 15 onward. Your steps have dropped each day since Oct 25, reaching 3,200 today. Those records stay in your history, so your usual 8,219 steps reflects pre-injury days."),
+        AskAnswer(metric: .activity, day: Days.make(2026, 10, 29), signature: "injury/exclude/2026-10-15/open", question: 1,
+                  text: "Your injury recovery adjustment sets aside every record from Oct 15 onward, so your usual daily steps read 8,219 from 15 days instead of 7,661 from 30 days. October now counts 2 unusual records instead of 8, and 2026 counts 37 instead of 43. All originals stay in your history."),
+        AskAnswer(metric: .activity, day: Days.make(2026, 10, 29), signature: "injury/exclude/2026-10-15/open", question: 2,
+                  text: "Since you expect a few more weeks of recovery, keep the injury adjustment in place and plan to end it once you're walking normally again, so your trends reflect your usual activity. Adding a short note on days that feel different, like a check-up or a first longer walk, can help you see your progress later."),
+        AskAnswer(metric: .activity, day: Days.make(2026, 10, 29), signature: "travel/exclude/2026-10-29/open", question: 2,
+                  text: "While you're traveling, short walks between plans, like exploring on foot or taking stairs, can fit steps into a changed routine. Your travel adjustment runs from Oct 29 onward with no end date, so consider ending it once you're home so your usual pattern counts again."),
+        AskAnswer(metric: .activity, day: Days.make(2026, 10, 29), signature: "travel/exclude/2026-10-29/2026-11-01", question: 0,
+                  text: "This October has 8 unusual days, with a run of low days from Oct 26 to Oct 28 just before your trip. Today's 3,200 steps is set aside for travel, so your usual stays at 7,814 steps. Through Nov 1, an easy walk around where you're staying could help."),
+        AskAnswer(metric: .activity, day: Days.make(2026, 10, 29), signature: "travel/exclude/2026-10-29/2026-11-01", question: 1,
+                  text: "Your travel adjustment sets aside Oct 29 through Nov 1, so today's 3,200 steps stays in your history but leaves your usual count, which is now 7,814 steps from 29 days instead of 7,661 from 30. October keeps 7 of 8 unusual records counted, and 2026 keeps 42 of 43."),
+        AskAnswer(metric: .activity, day: Days.make(2026, 10, 29), signature: "travel/exclude/2026-10-29/2026-11-01", question: 2,
+                  text: "Since your trip runs through Sunday, November 1, you could fit in short walks around travel moments, like exploring on foot or pacing during waits. When you're back, let the adjustment end as planned, and if Oct 26 to 28 were also travel-related, consider adding a note to those days."),
+        AskAnswer(metric: .activity, day: Days.make(2026, 10, 29), signature: "travel/exclude/2026-10-26/2026-10-30", question: 0,
+                  text: "This month had 8 unusual days, but 4 of them fall in your Oct 26 to Oct 30 trip, so they're set aside and 4 still count. With those travel days left out, your usual is 8,201 steps, above your 8,000 goal, and the days just before your trip were mostly strong."),
+        AskAnswer(metric: .activity, day: Days.make(2026, 10, 29), signature: "travel/exclude/2026-10-26/2026-10-30", question: 1,
+                  text: "Your travel adjustment sets aside Oct 26 to Oct 30, so your usual daily steps read 8,201 from 26 days instead of 7,661 from 30 days. October now counts 4 unusual records instead of 8. Those four low days stay in your history, just left out of trends."),
+        AskAnswer(metric: .activity, day: Days.make(2026, 10, 29), signature: "travel/exclude/2026-10-26/2026-10-30", question: 2,
+                  text: "Since your trip ends Friday, October 30, your travel adjustment already covers it, so you can let it end then and your usual routine will count again from Saturday. Meanwhile, a short walk around wherever you're staying, or taking stairs during travel days, could add a few steps without much planning."),
+        AskAnswer(metric: .activity, day: Days.make(2026, 10, 29), signature: "busy/exclude/2026-10-26/2026-11-01", question: 2,
+                  text: "Since your busy week changed when you could walk, a short walk tucked into a natural gap, like before your first commitment or after your last, might fit better than a long one. Your adjustment ends Sunday, November 1, so let it lapse then unless the busy stretch runs longer."),
+        AskAnswer(metric: .cycle, day: Days.make(2026, 10, 29), signature: "routine/exclude/2026-10-24/2026-10-24", question: 2,
+                  text: "Since your routine changed around this period, a quick note on what shifted, like sleep, travel or schedule, can make the Oct 24 record easier to understand later. Once your routine settles, check whether your next interval lands back near your usual 29 days before deciding whether to keep this record set aside."),
+        AskAnswer(metric: .cycle, day: Days.make(2026, 10, 29), signature: "routine/keep/2026-10-24/2026-10-24", question: 0,
+                  text: "Your Oct 24 cycle was 22 days, shorter than your recent run of 29-day cycles and the only unusual record this October. As you asked, it stays counted in your pattern with a note that your routine changed, and your usual interval is still 28 days."),
+        AskAnswer(metric: .cycle, day: Days.make(2026, 10, 29), signature: "routine/keep/2026-10-24/2026-10-24", question: 1,
+                  text: "Your one adjustment keeps the 22-day cycle on Oct 24 counted, with a note that your routine changed around then. Because nothing was set aside, your usual interval stays at 28 days from 6 intervals, and October still shows 1 unusual record, with 2 for 2026. Your original logs are unchanged."),
+        AskAnswer(metric: .cycle, day: Days.make(2026, 10, 29), signature: "routine/keep/2026-10-24/2026-10-24", question: 2,
+                  text: "Since your routine changed around this period, jotting a short note about what shifted, like sleep or work hours, can make your next cycle easier to read. Keeping your note on the Oct 24 cycle as is works well, and you can revisit it once your next period arrives."),
+        AskAnswer(metric: .cycle, day: Days.make(2026, 10, 29), signature: "routine/exclude/2026-10-24/open", question: 0,
+                  text: "This month your Oct 24 cycle came at 22 days, shorter than your usual range, and it's set aside because of your routine change, so your usual interval is now 29 days instead of 28. Since your routine change is ongoing, the adjustment covers Oct 24 onward, so later cycles will also be left out of trends."),
+        AskAnswer(metric: .cycle, day: Days.make(2026, 10, 29), signature: "routine/exclude/2026-10-24/open", question: 1,
+                  text: "Your routine-change adjustment sets aside the 22-day cycle from Oct 24, so your usual interval is 29 days from 5 intervals instead of 28 days from 6. Because it runs from Oct 24 onward, later cycles will also be left out while your routine change continues. Your original records stay unchanged in your history."),
+        AskAnswer(metric: .cycle, day: Days.make(2026, 10, 29), signature: "routine/exclude/2026-10-24/open", question: 2,
+                  text: "Since your routine change is still ongoing, try jotting a short note about what shifted, like sleep or schedule, so later cycles have context. Once your routine settles, consider ending the Oct 24 onward adjustment so new cycles count toward your usual pattern again."),
+        AskAnswer(metric: .cycle, day: Days.make(2026, 10, 29), signature: "stress/keep/2026-10-24/2026-10-24", question: 2,
+                  text: "Since you noted the Oct 24 cycle fell during a stressful stretch, a short note on when the stress started and eased could help you spot patterns later. Keeping your logging routine steady through busy weeks also helps, and you can keep this record counted with its note as you have it."),
+        AskAnswer(metric: .cycle, day: Days.make(2026, 10, 29), signature: "stress/exclude/2026-10-24/2026-10-24", question: 0,
+                  text: "This month your Oct 24 cycle came in at 22 days, shorter than your usual range, and you noted it was a stressful time. It stays in your history but is set aside, so your usual interval is 29 days from 5 intervals instead of 28 days, and no October records count as unusual."),
+        AskAnswer(metric: .cycle, day: Days.make(2026, 10, 29), signature: "stress/exclude/2026-10-24/2026-10-24", question: 1,
+                  text: "Setting aside your 22-day cycle from Oct 24 moves your usual interval to 29 days from 5 intervals, instead of 28 days from 6. October now has no unusual records counted, and 2026 has 1 instead of 2. The original Oct 24 record stays in your history, labeled as a stressful period."),
+        AskAnswer(metric: .cycle, day: Days.make(2026, 10, 29), signature: "stress/exclude/2026-10-24/2026-10-24", question: 2,
+                  text: "Since you've set aside the Oct 24 cycle for your stressful period, you could add a short note now about what was going on, while it's fresh. When your next cycle arrives, check whether it's back near your usual 29 days, and if it's unusual again, consider counting it with a note instead."),
+        AskAnswer(metric: .cycle, day: Days.make(2026, 10, 29), signature: "stress/exclude/2026-10-24/open", question: 0,
+                  text: "Your Oct 24 cycle came after 22 days, shorter than your usual range, and it's set aside under your stressful-period adjustment, so your usual interval is now 29 days instead of 28. Since the adjustment covers Oct 24 onward and your stress is ongoing, you might add a quick note on how you're feeling as new cycles come in."),
+        AskAnswer(metric: .cycle, day: Days.make(2026, 10, 29), signature: "stress/exclude/2026-10-24/open", question: 1,
+                  text: "Your stressful-period adjustment sets aside the 22-day cycle from Oct 24, so your usual interval is 29 days from 5 intervals instead of 28 days from 6, and October has no unusual records still counted. Because it runs from Oct 24 onward, cycles you log during this ongoing stress will also be set aside, though they stay in your history."),
+        AskAnswer(metric: .cycle, day: Days.make(2026, 10, 29), signature: "stress/exclude/2026-10-24/open", question: 2,
+                  text: "Since the stress is still ongoing, you could add a short note to each new cycle about how that period felt, so later records keep their context. Your adjustment runs from Oct 24 with no end date, so consider ending it once things settle, letting your usual pattern rebuild from typical cycles."),
         AskAnswer(metric: .cycle, day: Days.make(2026, 10, 29), signature: "timing/keep/2026-10-24/2026-10-24", question: 2,
-                  text: "Your Oct 24 cycle of 22 days is still counted, with a note marking it as a one-off change, so your usual interval stays 28 days. You could keep logging as normal and see whether your next interval returns to around 29 days like your earlier ones."),
+                  text: "Since you want to see whether the shorter Oct 24 cycle repeats, keep logging your next start date as usual and compare it with your 28-day usual interval. You could also add a short note about anything different around that time, then revisit the adjustment after a cycle or two."),
+        // ASK-ANSWERS round 5: claude-opus-5-5, generated 2026-12-07, for adjustments ended early today (Memory → End early).
+        // One cycle answer hand-edited ("stays" -> "is now").
+        AskAnswer(metric: .sleep, day: Days.make(2026, 10, 29), signature: "deadline/exclude/2026-10-26/2026-10-28", question: 0,
+                  text: "This October you've had 8 unusual nights, with 3 from your work deadline (Oct 26 to 28) set aside, so 5 still count and your usual score sits at 79. Since you ended the adjustment early, today's 62 counts again. Once Friday's deadline passes, an earlier bedtime might help your scores bounce back."),
+        AskAnswer(metric: .sleep, day: Days.make(2026, 10, 29), signature: "deadline/exclude/2026-10-26/2026-10-28", question: 1,
+                  text: "Your work deadline adjustment sets aside Oct 26 to Oct 28, so your usual sleep score is 79 from 27 nights instead of 78 from 30, and October shows 5 counted unusual nights instead of 8. Those records stay in your history, and since you ended it today, tonight's 62 counts again."),
+        AskAnswer(metric: .sleep, day: Days.make(2026, 10, 29), signature: "deadline/exclude/2026-10-26/2026-10-28", question: 2,
+                  text: "With your deadline wrapping up Friday, try setting a firm stop time for work tonight and tomorrow so late nights don't stretch past it. Once it's done, consider adding a note to tonight's record if it runs late again, then give yourself a regular bedtime this weekend to settle back in."),
+        AskAnswer(metric: .sleep, day: Days.make(2026, 10, 29), signature: "travel/exclude/2026-10-26/2026-10-28", question: 0,
+                  text: "October has 8 unusual nights in your original logs, with 5 still counted after setting aside Oct 26 to 28 for travel, keeping your usual score at 79. Tonight's 62 counts again since you ended the adjustment early. If it still feels travel-related, you could add a note to keep that context."),
+        AskAnswer(metric: .sleep, day: Days.make(2026, 10, 29), signature: "travel/exclude/2026-10-26/2026-10-28", question: 1,
+                  text: "Your travel adjustment sets aside Oct 26 to Oct 28, so your usual sleep score is 79 from 27 nights instead of 78 from 30, and October counts 5 unusual nights instead of 8. Those records stay in your history, and since you ended it early, today's 62 counts again."),
+        AskAnswer(metric: .sleep, day: Days.make(2026, 10, 29), signature: "travel/exclude/2026-10-26/2026-10-28", question: 2,
+                  text: "Since you've ended the travel adjustment and today counts again, a steady bedtime and wake time over the next few nights may help your routine settle back in. If tonight still feels affected by the trip, you could count it and add a note so your trend keeps that context."),
+        AskAnswer(metric: .sleep, day: Days.make(2026, 10, 29), signature: "care/exclude/2026-10-26/2026-10-28", question: 0,
+                  text: "October has 8 unusual sleep records in your original logs, and 5 still count after setting aside Oct 26 to 28 for caregiving. Your usual score is 79 from 27 nights, or 78 without adjustments. Since you ended the adjustment today, tonight's 62 counts again, so you could add a note if caregiving continues."),
+        AskAnswer(metric: .sleep, day: Days.make(2026, 10, 29), signature: "care/exclude/2026-10-26/2026-10-28", question: 1,
+                  text: "Your caregiving adjustment sets aside Oct 26 to Oct 28, so your usual sleep score is 79 from 27 nights instead of 78 from 30, and October counts 5 unusual nights instead of 8. Those records stay in your history, and since you ended it early, today's 62 counts again."),
+        AskAnswer(metric: .sleep, day: Days.make(2026, 10, 29), signature: "care/exclude/2026-10-26/2026-10-28", question: 2,
+                  text: "Since you're still up at night caregiving, a short rest or earlier bedtime on lighter days might help you catch up. If tonight's care continues, you could add a note to today's record so your trends still show why sleep dipped."),
+        AskAnswer(metric: .activity, day: Days.make(2026, 10, 29), signature: "injury/exclude/2026-10-26/2026-10-28", question: 0,
+                  text: "This month you logged 8 unusual days, and 5 still count after setting aside Oct 26 to 28 for your leg injury recovery. Today's 3,200 steps counts again since you ended the adjustment, so you might extend it if you're still recovering. Your usual is 8,015 steps, just above your 8,000 goal."),
+        AskAnswer(metric: .activity, day: Days.make(2026, 10, 29), signature: "injury/exclude/2026-10-26/2026-10-28", question: 1,
+                  text: "Your injury recovery adjustment sets aside Oct 26 to Oct 28, so your usual daily steps are 8,015 from 27 days instead of 7,661 from 30. Those records stay in your history, and since you ended it today, your 3,200 steps today count again. If recovery continues, adding a note keeps context."),
+        AskAnswer(metric: .activity, day: Days.make(2026, 10, 29), signature: "injury/exclude/2026-10-26/2026-10-28", question: 2,
+                  text: "Since your leg is still healing and today's 3,200 steps now count again, you could extend the injury recovery adjustment, or use \"count it, add a note\" so low days keep their context. When you feel back to normal, end the adjustment that day so your trends pick up cleanly."),
+        AskAnswer(metric: .activity, day: Days.make(2026, 10, 29), signature: "injury/exclude/2026-10-15/2026-10-28", question: 0,
+                  text: "Your injury recovery adjustment set aside Oct 15 to Oct 28, so October shows 8 unusual records in the original logs but only 3 still counted. Today's 3,200 steps counts again since you ended the adjustment early. If recovery continues for a few more weeks, you could add a note to records like today's."),
+        AskAnswer(metric: .activity, day: Days.make(2026, 10, 29), signature: "injury/exclude/2026-10-15/2026-10-28", question: 1,
+                  text: "Your injury recovery adjustment set aside Oct 15 to Oct 28, so your usual is 7,905 steps from 16 days instead of 7,661 from 30, and October's unusual records drop from 8 to 3. Those records stay in your history. Since you ended it today, your 3,200 steps today count again."),
+        AskAnswer(metric: .activity, day: Days.make(2026, 10, 29), signature: "injury/exclude/2026-10-15/2026-10-28", question: 2,
+                  text: "Since you expect a few more weeks of recovery, you could start a new injury recovery adjustment from today so low days like today's don't skew your usual value. You might also add a short note on days you walk less, so you can see your progress as you heal."),
+        AskAnswer(metric: .activity, day: Days.make(2026, 10, 29), signature: "travel/exclude/2026-10-26/2026-10-28", question: 0,
+                  text: "October has 8 unusual days in your logs, and 5 still count after setting aside your travel days, Oct 26 to 28. Today's 3,200 steps counts again since you ended the adjustment early, though your trip runs through Friday. Your usual is 8,015 steps without those days, just above your 8,000 goal."),
+        AskAnswer(metric: .activity, day: Days.make(2026, 10, 29), signature: "travel/exclude/2026-10-26/2026-10-28", question: 1,
+                  text: "Your travel adjustment sets aside Oct 26 to 28, so your usual daily steps read 8,015 from 27 days instead of 7,661 from 30. Since you ended it early, today's 3,200 steps count again, and those three set-aside days stay in your history, just outside the usual and trend counts."),
+        AskAnswer(metric: .activity, day: Days.make(2026, 10, 29), signature: "travel/exclude/2026-10-26/2026-10-28", question: 2,
+                  text: "Since your trip runs through Friday and today's 3,200 steps now count, you could add a note to today's record saying you're still traveling, so the context stays with it. On a travel day, a short walk around your hotel or the airport can help, then ease back into your usual routine once you're home."),
+        AskAnswer(metric: .activity, day: Days.make(2026, 10, 29), signature: "busy/exclude/2026-10-26/2026-10-28", question: 0,
+                  text: "October has 8 unusual days in your original logs, with 5 still counted after setting aside Oct 26 to 28 for your busy schedule. Your usual is now 8,015 steps, just above your 8,000 goal. Today's 3,200 steps counts again, so a short walk later could help if your week allows."),
+        AskAnswer(metric: .activity, day: Days.make(2026, 10, 29), signature: "busy/exclude/2026-10-26/2026-10-28", question: 1,
+                  text: "Your busy-schedule adjustment sets aside Oct 26 to 28, so your usual daily steps read 8,015 from 27 days instead of 7,661 from 30. October shows 5 unusual records counted instead of 8, and the original logs stay in your history. Since you ended it early, today's 3,200 steps counts again."),
+        AskAnswer(metric: .activity, day: Days.make(2026, 10, 29), signature: "busy/exclude/2026-10-26/2026-10-28", question: 2,
+                  text: "Since your busy week changed when you could walk, try fitting in short walks around fixed points in your day, like after meals or between tasks. You ended the adjustment early, so if today's low count is still the busy week, adding a quick note to it keeps your trend easy to read later."),
+        AskAnswer(metric: .cycle, day: Days.make(2026, 10, 29), signature: "routine/exclude/2026-10-24/2026-10-28", question: 0,
+                  text: "This month, your Oct 24 cycle of 22 days was the only unusual record, and it's set aside for your routine change, so your usual interval is 29 days rather than 28. Since you ended the adjustment today, new records count again, so adding a note to any later cycle affected by your ongoing routine change could help."),
+        AskAnswer(metric: .cycle, day: Days.make(2026, 10, 29), signature: "routine/exclude/2026-10-24/2026-10-28", question: 1,
+                  text: "Your Oct 24 cycle of 22 days stays in your history but is left out, so your usual interval is 29 days from 5 intervals instead of 28 days from 6. Since you ended the adjustment today, new records count again, so if your ongoing routine change affects later cycles, you can add a note then."),
+        AskAnswer(metric: .cycle, day: Days.make(2026, 10, 29), signature: "routine/exclude/2026-10-24/2026-10-28", question: 2,
+                  text: "Since your routine change is still ongoing, a short note on upcoming period entries about what's shifted can help you read later cycles in context. Once your routine settles, you could check whether new intervals return near your usual 29 days, and set one aside only if it clearly reflects the change."),
+        AskAnswer(metric: .cycle, day: Days.make(2026, 10, 29), signature: "stress/exclude/2026-10-24/2026-10-28", question: 0,
+                  text: "This month, your Oct 24 cycle came at 22 days, which is unusual for you, and it's set aside under your stressful-period note, so your usual interval is now 29 days instead of 28. You ended that adjustment today, so if stress keeps affecting things, adding a note to future cycles can keep that context."),
+        AskAnswer(metric: .cycle, day: Days.make(2026, 10, 29), signature: "stress/exclude/2026-10-24/2026-10-28", question: 1,
+                  text: "Your Oct 24 record of 22 days is set aside, so your usual interval is 29 days from 5 intervals instead of 28 days from 6. It stays in your history. Since you ended the adjustment today, new cycles count again, so if ongoing stress affects them, you could add a note."),
+        AskAnswer(metric: .cycle, day: Days.make(2026, 10, 29), signature: "stress/exclude/2026-10-24/2026-10-28", question: 2,
+                  text: "Since the stress is ongoing, you could add a short note to each new cycle log about how things feel, so any shifts have context later. If another cycle looks unusual while the stress continues, you can choose then whether to set it aside or count it with a note."),
     ]
 }
 
@@ -450,9 +622,12 @@ struct AIUnderstanding: Equatable {
     var end: Date?
     var claimedValue: Int? = nil
     var followUp: String? = nil
+    /// The data behind the question, shown under it. Split out of Claude's question where the team shortened it.
+    var followUpHint: String? = nil
     var options: [AIAnswer] = []
 
-    static let label = "Claude Opus 5.5"
+    /// Shown on AI-written content. The model (Claude Opus 5.5) is named in Profile → Data and privacy.
+    static let label = "AI Assistant"
 
     static func key(_ text: String) -> String {
         text.replacingOccurrences(of: "’", with: "'").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -467,48 +642,18 @@ struct AIUnderstanding: Equatable {
     private static func d(_ month: Int, _ day: Int) -> Date { Days.make(2026, month, day) }
 
     static let pregenerated: [Self] = [
+        // 2026-12-07: the team removed Claude's follow-up question here ("Your scores started dropping Mon, Oct 26 — is that
+        // when the late nights began?") to keep the demo flow short; Claude's suggested dates (Oct 26–30) and rationale stand.
         Self(metric: .sleep, anchor: d(10, 29), note: "I’ve been staying up late to meet a Friday deadline.", reason: .deadline, mode: .exclude,
-                 summary: "You've been staying up late to meet a deadline this Friday.", start: d(10, 29), end: d(10, 30),
-             followUp: "When did the late nights for this deadline start?",
-             options: [
-                AIAnswer(label: "Just last night", answer: "It started last night, Wednesday the 28th, so this is the first late night.",
-                         reason: .deadline, mode: .exclude,
-                         summary: "You've been staying up late to meet a Friday deadline, starting with Wednesday night, which is this record.", start: d(10, 29), end: d(10, 30)),
-                AIAnswer(label: "Earlier this week", answer: "The late nights started on Monday, October 26.",
-                         reason: .deadline, mode: .exclude,
-                         summary: "You've been staying up late since Monday, October 26 to meet a Friday deadline.", start: d(10, 26), end: d(10, 30)),
-                AIAnswer(label: "About a week ago", answer: "I've been staying up late for about a week, since around Thursday, October 22.",
-                         reason: .deadline, mode: .exclude,
-                         summary: "You've been staying up late for about a week to meet a Friday deadline.", start: d(10, 22), end: d(10, 30)),
-             ]),
+                 summary: "Your Friday deadline lines up with scores dropping from 68 on Mon, Oct 26 to 62 tonight, so we're setting aside Mon, Oct 26 to Fri, Oct 30.", start: d(10, 26), end: d(10, 30)),
+        // 2026-12-07: the team removed Claude's follow-up question here ("When does your travel end and your routine return to
+        // normal?") to match the deadline example; Claude's suggested dates (from Oct 26, no end yet) and rationale stand.
         Self(metric: .sleep, anchor: d(10, 29), note: "Travel temporarily changed my routine.", reason: .travel, mode: .exclude,
-                 summary: "You're traveling, which temporarily changed your sleep routine.", start: d(10, 29), end: nil,
-             followUp: "When did your trip start, and when do you expect your routine to return to normal?",
-             options: [
-                AIAnswer(label: "Started this week", answer: "The trip started this week, on Monday, and I'll be back to normal after this weekend.",
-                         reason: .travel, mode: .exclude,
-                         summary: "You've been traveling since Monday, which temporarily changed your sleep routine until after this weekend.", start: d(10, 26), end: d(11, 1)),
-                AIAnswer(label: "Just today, back tomorrow", answer: "The travel was just today; my routine should be back to normal tomorrow.",
-                         reason: .travel, mode: .exclude,
-                         summary: "You traveled today, which temporarily shifted your sleep routine, and you expect it to be back to normal tomorrow.", start: d(10, 29), end: d(10, 29)),
-                AIAnswer(label: "Started today, end unsure", answer: "The trip started today and I'm not sure yet when my routine will be back to normal.",
-                         reason: .travel, mode: .exclude,
-                         summary: "You started a trip today that has temporarily changed your sleep routine, and you're not sure yet when it will return to normal.", start: d(10, 29), end: nil),
-             ]),
+                 summary: "Since your travel changed your routine, scores have stayed unusual from 68 on Mon, Oct 26 to 62 on Thu, Oct 29, so we're setting aside from Mon, Oct 26 onward.", start: d(10, 26), end: nil),
+        // 2026-12-07: the team removed Claude's follow-up question here ("Your scores dipped starting Mon, Oct 26. Is that when the
+        // caregiving began?") to match the deadline example; Claude's suggested dates (from Oct 26, no end yet) and rationale stand.
         Self(metric: .sleep, anchor: d(10, 29), note: "I was up during the night caring for someone.", reason: .care, mode: .exclude,
-                 summary: "You were up during the night caring for someone, which shortened your sleep.", start: d(10, 29), end: nil,
-             followUp: "Was this just one night, or is it likely to continue for a while?",
-             options: [
-                AIAnswer(label: "Just this one night", answer: "It was just this one night.",
-                         reason: .care, mode: .exclude,
-                         summary: "You were up during the night caring for someone, and it was just this one night.", start: d(10, 29), end: d(10, 29)),
-                AIAnswer(label: "A few more nights", answer: "It'll probably continue for a few more nights, through the end of this week.",
-                         reason: .care, mode: .exclude,
-                         summary: "You were up during the night caring for someone, and this will likely continue through the end of this week.", start: d(10, 29), end: d(11, 1)),
-                AIAnswer(label: "Ongoing, no end yet", answer: "It's likely to continue for a while and I don't know when it will end.",
-                         reason: .care, mode: .exclude,
-                         summary: "You were up during the night caring for someone, and this is likely to continue for a while with no known end date.", start: d(10, 29), end: nil),
-             ]),
+                 summary: "Since you've been caring for someone at night, scores dropping from 68 on Mon, Oct 26 to 62 tonight will be set aside from Mon, Oct 26 onward.", start: d(10, 26), end: nil),
         Self(metric: .activity, anchor: d(10, 29), note: "I’m recovering from a leg injury and walking less than usual.", reason: .injury, mode: .exclude,
                  summary: "You're recovering from a leg injury and walking less than usual.", start: d(10, 29), end: nil,
              followUp: "When did your recovery period start, and do you expect it to last a particular length of time?",
@@ -634,6 +779,12 @@ struct Adjustment: Identifiable, Codable, Equatable {
               keepNote: note != nil, pause: paused, askAgain: askAgain, editing: true, retainedThrough: endedThrough)
     }
 
+    /// Ending early stops the adjustment from today: today's record and later ones count as usual,
+    /// earlier dates keep it. Not offered on the first day, where ending today is the same as Undo.
+    func canEnd(on day: Date) -> Bool {
+        status(on: day) == .active && day > start && day <= (end ?? Days.lastEditable)
+    }
+
     func revise(_ action: ManagementAction, on day: Date) -> Self? {
         var updated = self
         switch action {
@@ -642,8 +793,7 @@ struct Adjustment: Identifiable, Codable, Equatable {
                   endDate > end, endDate <= Days.lastEditable else { return nil }
             updated.end = endDate
         case .end(let resumeOn):
-            guard status(on: day) == .active, resumeOn > start, resumeOn >= day, resumeOn <= Days.add(day, 1),
-                  end.map({ $0 > day && resumeOn <= $0 }) ?? true else { return nil }
+            guard resumeOn == day, canEnd(on: day) else { return nil }
             updated.endedThrough = Days.add(resumeOn, -1)
         case .undo:
             guard !undone else { return nil }

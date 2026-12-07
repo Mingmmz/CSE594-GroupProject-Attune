@@ -41,6 +41,24 @@ import Foundation
         precondition(Adjustment(work).status(on: date(31)) == .completed)
         print("✓ Inclusive end date covers newly revealed logs and resumes normal counting after it.")
 
+        let deadline = Adjustment(work)
+        precondition(deadline.canEnd(on: today) && deadline.canEnd(on: date(30)), "End early works through the last day")
+        precondition(!deadline.canEnd(on: date(26)) && !deadline.canEnd(on: date(31)), "Not on the first day (that is Undo) or after the end")
+        precondition(deadline.revise(.end(resumeOn: date(30)), on: today) == nil, "End early always means from today")
+        var lastDay = after
+        lastDay.state.day = date(30)
+        lastDay.state.adjustments[0] = deadline.revise(.end(resumeOn: date(30)), on: date(30))!
+        precondition(!lastDay.excluded(lastDay.on(.sleep, date(30))!) && lastDay.excluded(lastDay.on(.sleep, date(29))!))
+        var own = Draft(metric: .sleep, anchor: today, start: today)
+        own.toggleReason(.deadline)
+        own.toggleReason(.other)
+        precondition(own.reason == .other && own.note.isEmpty && !own.hasContext, "Something else clears the example and waits for the person's words")
+        own.editExplanation("I was on a red-eye flight home.")
+        precondition(own.hasContext && own.sampleReason == .travel, "The reason then follows what they wrote")
+        own.editExplanation("Family stuff kept me up.")
+        precondition(own.sampleReason == .other)
+        print("✓ End early stops the adjustment from today, through its last day; “Something else” waits for the person’s words.")
+
         let travel = Draft(metric: .sleep, anchor: today, reason: .travel, start: date(28), end: date(30))
         let extended = Adjustment(work).revise(.extend(date(31)), on: today)!
         precondition(extended.contains(date(31)))
@@ -166,6 +184,10 @@ import Foundation
         editingSaved.editing = true
         editingSaved.aiNote = nil
         precondition(!editingSaved.applyUnderstanding(), "Editing a saved adjustment keeps its own values")
+        var moved = Draft(metric: .sleep, anchor: date(29), note: Reason.deadline.example, start: date(29), end: date(29))
+        precondition(moved.applyUnderstanding() && moved.followsSuggestion, "Claude's rationale applies to its own dates")
+        moved.end = date(31)
+        precondition(!moved.followsSuggestion && moved.reason == .deadline, "Edited dates hide the rationale; the context stays")
         print("✓ Every example chip has a pre-generated Claude result; suggestions pre-fill once, include the record, and keep the demo’s 8 → 4.")
 
         for ai in AIUnderstanding.pregenerated {
@@ -175,7 +197,7 @@ import Foundation
                 answered.applyUnderstanding()
                 precondition(answered.openQuestion == ai.followUp)
                 answered.choose(reply)
-                precondition(answered.chosenAnswer == reply && answered.openQuestion == nil && answered.claudeSummary == reply.summary)
+                precondition(answered.chosenAnswer == reply && answered.openQuestion == nil && answered.claudeSummary == (reply.pickStart ? ai.summary : reply.summary))
                 precondition(answered.reason == reply.reason && answered.mode == reply.mode && answered.start == reply.start && answered.end == reply.end)
                 precondition(answered.possibleError == nil, "Claude's updated dates must still include the record")
                 answered.reopenQuestion()
@@ -202,7 +224,7 @@ import Foundation
         precondition((try? JSONDecoder().decode(Draft.self, from: Data(legacy.utf8))) != nil, "Drafts saved by the earlier build still load")
         print("✓ Each of Claude's replies updates the reading and dates, keeps the record in range, and leaves the next cycle counted.")
 
-        // Ask Attune: every metric has Claude answers with no adjustments and after each example chip's suggestion.
+        // Ask Attune: every metric has Claude answers with no adjustments, after each example chip's suggestion, after each of Claude's replies, and after ending any of them early.
         for metric in Metric.allCases {
             var states = [before]
             let anchor = before.records(metric).last { $0.unusual }!.day
@@ -211,6 +233,20 @@ import Foundation
                 chip.note = reason.example
                 precondition(chip.applyUnderstanding())
                 states.append(before.adding(chip))
+                for reply in chip.understanding!.options where !reply.pickStart {
+                    var answered = chip
+                    answered.choose(reply)
+                    states.append(before.adding(answered))
+                }
+                // The same states after "End early" today, where the adjustment allows it.
+                for state in states.dropFirst() {
+                    var ended = state
+                    if let index = ended.state.adjustments.indices.first,
+                       let revised = ended.state.adjustments[index].revise(.end(resumeOn: before.state.day), on: before.state.day) {
+                        ended.state.adjustments[index] = revised
+                        states.append(ended)
+                    }
+                }
             }
             for state in states {
                 for question in AskAnswer.questions.indices {
@@ -228,6 +264,6 @@ import Foundation
         precondition(AskAnswer.match("How did the deadline change my average?") == (nil, 1))
         precondition(AskAnswer.match("What should I do about my steps?") == (.activity, 2))
         precondition(AskAnswer.match("Is my period late?") == (.cycle, nil))
-        print("✓ Ask Attune has Claude answers for every metric before and after each example suggestion, and falls back otherwise.")
+        print("✓ Ask Attune has Claude answers for every metric before and after each example suggestion, reply and early end, and falls back otherwise.")
     }
 }

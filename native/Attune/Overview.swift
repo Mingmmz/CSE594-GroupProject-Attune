@@ -85,7 +85,7 @@ struct OverviewView: View {
                 }
 
                 OverviewSelector(title: "Health metric", options: Metric.allCases, selection: $metric,
-                                 label: \.title, icon: \.icon)
+                                 label: \.title, icon: \.icon, tint: \.tint)
                     .frame(maxWidth: 340)
                 Text(countLabel(totals))
                     .font(.headline)
@@ -105,23 +105,26 @@ struct OverviewView: View {
     private var dayCalendar: some View {
         let ledger = store.ledger
         let logsByDay = Dictionary(grouping: ledger.records(in: period), by: \.day)
+        let marks = logsByDay.mapValues { logs in
+            Metric.allCases.compactMap { metric -> DayMark? in
+                let unusual = logs.filter { $0.metric == metric && $0.unusual }
+                guard !unusual.isEmpty else { return nil }
+                return DayMark(metric: metric, setAside: !showingOriginal && unusual.allSatisfy(ledger.excluded))
+            }
+        }
         return VStack(alignment: .leading, spacing: 9) {
-            Eyebrow(title: "Unusual records by day")
-            Text(showingOriginal ? "Before adjustments · Sleep, Activity and Cycle"
-                                 : "Across Sleep, Activity and Cycle. Select a day to see its records.")
+            Eyebrow(title: "Days with unusual records")
+            Text(showingOriginal ? "Before adjustments. Select a day to see its records." : "Select a day to see its records.")
                 .font(.caption).foregroundStyle(Theme.slate)
-            DailyFlagCalendar(period: period, today: store.state.day,
-                              totals: logsByDay.mapValues { ledger.totals(for: $0) },
+            DailyFlagCalendar(period: period, today: store.state.day, logged: Set(logsByDay.keys), marks: marks,
                               selectedDay: $selectedDay, showingOriginal: showingOriginal)
                 .frame(maxWidth: 500)
             if let selectedDay, let logs = logsByDay[selectedDay] {
                 let count = ledger.totals(for: logs)
-                let day = Days.text(selectedDay, "EEE, MMM d")
                 let shown = showingOriginal ? count.raw : count.counted
-                Eyebrow(title: "\(day) · \(shown) flagged")
-                if !showingOriginal && count.setAside > 0 {
-                    Text("\(count.setAside) set aside").font(.caption).foregroundStyle(Theme.slate)
-                }
+                Eyebrow(title: Days.text(selectedDay, "EEE, MMM d"))
+                Text(shown == 1 ? "1 unusual record" : "\(shown) unusual records")
+                    + Text(!showingOriginal && count.setAside > 0 ? ", \(count.setAside) set aside" : "")
                 ForEach(Metric.allCases.flatMap { metric in logs.filter { $0.metric == metric } }) { log in
                     RecordRow(log: log, ledger: ledger, showsMetric: true) { open(.record(log)) }
                 }
@@ -275,15 +278,21 @@ struct OverviewView: View {
     }
 }
 
+/// One category with an unusual record on a day. Set aside only when every unusual record of that category is.
+private struct DayMark: Hashable {
+    var metric: Metric
+    var setAside: Bool
+}
+
 private struct DailyFlagCalendar: View {
     var period: Window
     var today: Date
-    var totals: [Date: TrendCount]
+    var logged: Set<Date>
+    var marks: [Date: [DayMark]]
     @Binding var selectedDay: Date?
     var showingOriginal: Bool
 
     private let columns = Array(repeating: GridItem(.flexible(minimum: 0), spacing: 4), count: 7)
-    private let fills = [Theme.canvas, Theme.tierFills[1], Theme.tierFills[3], Theme.blue]
 
     var body: some View {
         let calendar = Days.calendar
@@ -306,65 +315,56 @@ private struct DailyFlagCalendar: View {
                     }
                 }
             }
-            HStack(spacing: 5) {
-                Text("Flags").foregroundStyle(Theme.slate)
-                ForEach(fills.indices, id: \.self) { count in
-                    Text("\(count)").fontWeight(.semibold).monospacedDigit()
-                        .foregroundStyle(count >= 2 ? .white : Theme.ink)
-                        .frame(width: 19, height: 18)
-                        .background(fills[count], in: RoundedRectangle(cornerRadius: 4))
+            HStack(spacing: 12) {
+                ForEach(Metric.allCases) { metric in
+                    HStack(spacing: 4) { dot(DayMark(metric: metric, setAside: false)); Text(metric.title) }
                 }
-                Spacer(minLength: 4)
-                Text("– No logs").foregroundStyle(Theme.slate)
+                if !showingOriginal && marks.values.contains(where: { $0.contains(where: \.setAside) }) {
+                    HStack(spacing: 4) { dot(DayMark(metric: .sleep, setAside: true), color: Theme.slate); Text("Set aside") }
+                }
             }
-            .font(.caption2)
+            .font(.caption2).foregroundStyle(Theme.slate)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Darker cells have more flagged records, from zero to three. A dash means no logs.")
-            if !showingOriginal && totals.values.contains(where: { $0.setAside > 0 }) {
-                Text("• Set-aside records on that date").font(.caption2).foregroundStyle(Theme.slate)
-                    .accessibilityHidden(true)
-            }
+            .accessibilityLabel("A dot for each category with an unusual record: Sleep, Activity, Cycle. Hollow dots are set aside.")
         }
     }
 
+    private func dot(_ mark: DayMark, color: Color? = nil) -> some View {
+        let tint = color ?? Theme.metric(mark.metric)
+        return Circle()
+            .fill(mark.setAside ? Color.clear : tint)
+            .overlay { Circle().strokeBorder(tint, lineWidth: 1.5) }
+            .frame(width: 7, height: 7)
+    }
+
     private func dayCell(_ day: Date, number: Int) -> some View {
-        let count = totals[day] ?? TrendCount()
-        let flags = showingOriginal ? count.raw : count.counted
-        let tier = min(flags, fills.count - 1)
+        let dayMarks = marks[day] ?? []
         let selected = selectedDay == day
-        let hasLogs = count.records > 0
+        let hasLogs = logged.contains(day)
         let future = day > today
-        let adjusted = !showingOriginal && count.setAside > 0
+        let flagged = dayMarks.contains { !$0.setAside }
         let shape = RoundedRectangle(cornerRadius: 6)
 
         return Button { selectedDay = selected ? nil : day } label: {
-            VStack(spacing: 1) {
-                Text("\(number)").font(.caption.weight(flags > 0 ? .semibold : .regular))
-                Text(future ? " " : hasLogs ? "\(flags)" : "–")
-                    .font(.caption2.monospacedDigit().weight(.semibold))
-            }
-            .foregroundStyle(tier >= 2 ? .white : hasLogs ? Theme.ink : Theme.slate)
-            .frame(maxWidth: .infinity, minHeight: 44)
-            .background(hasLogs ? fills[tier] : Color.clear, in: shape)
-            .overlay {
-                shape.strokeBorder(selected ? Theme.ink : hasLogs ? .clear : Theme.edge,
-                                   lineWidth: selected ? 2 : 1)
-            }
-            .overlay(alignment: .topTrailing) {
-                if adjusted {
-                    Circle().fill(tier >= 2 ? .white : Theme.blue)
-                        .frame(width: 5, height: 5).padding(4)
+            VStack(spacing: 4) {
+                Text("\(number)").font(.caption.weight(dayMarks.isEmpty ? .regular : .semibold))
+                    .foregroundStyle(hasLogs ? Theme.ink : Theme.slate.opacity(0.6))
+                HStack(spacing: 3) {
+                    ForEach(dayMarks, id: \.self) { dot($0) }
                 }
+                .frame(height: 7)
             }
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .background(flagged ? Theme.mist : Color.clear, in: shape)
+            .overlay { if selected { shape.strokeBorder(Theme.blue, lineWidth: 2) } }
             .contentShape(shape)
             .opacity(future ? 0.5 : 1)
         }
         .buttonStyle(.plain)
         .disabled(!hasLogs)
         .accessibilityLabel(Days.text(day, "EEEE, MMMM d"))
-        .accessibilityValue(future ? "No logs yet" : hasLogs
-                            ? "\(flags) flagged records" + (adjusted ? ", \(count.setAside) set aside" : "")
-                            : "No logs")
+        .accessibilityValue(future ? "No logs yet" : !hasLogs ? "No logs" : dayMarks.isEmpty ? "No unusual records"
+                            : dayMarks.map { $0.metric.title + ($0.setAside ? ", set aside" : "") }.joined(separator: "; "))
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
@@ -375,16 +375,19 @@ private struct OverviewSelector<Option: Hashable>: View {
     @Binding var selection: Option
     var label: KeyPath<Option, String>
     var icon: KeyPath<Option, String>? = nil
+    var tint: KeyPath<Option, Color>? = nil
 
     var body: some View {
         HStack(spacing: 3) {
             ForEach(options, id: \.self) { option in
                 let selected = option == selection
+                let color = tint.map { option[keyPath: $0] } ?? Theme.blue
                 Button { selection = option } label: {
                     HStack(spacing: 6) {
                         if let icon {
                             Image(systemName: option[keyPath: icon])
                                 .imageScale(.small)
+                                .foregroundStyle(selected ? .white : tint == nil ? Theme.slate : color)
                                 .accessibilityHidden(true)
                         }
                         Text(option[keyPath: label])
@@ -392,7 +395,7 @@ private struct OverviewSelector<Option: Hashable>: View {
                     .font(.subheadline.weight(selected ? .semibold : .medium))
                     .foregroundStyle(selected ? .white : Theme.slate)
                     .frame(maxWidth: .infinity, minHeight: 38)
-                    .background(selected ? Theme.blue : .clear, in: RoundedRectangle(cornerRadius: 6))
+                    .background(selected ? color : .clear, in: RoundedRectangle(cornerRadius: 6))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -528,7 +531,8 @@ private struct SummaryRecordCard: View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .firstTextBaseline) {
-                    Text(log.metric.title).font(.headline)
+                    Label { Text(log.metric.title) } icon: { Image(systemName: log.metric.icon).foregroundStyle(log.metric.tint) }
+                        .font(.headline)
                     Text(Days.text(log.day)).font(.subheadline).foregroundStyle(Theme.slate)
                     Spacer(minLength: 8)
                     Text(status).font(.caption.weight(.semibold))
@@ -604,32 +608,77 @@ private struct SummaryRecordButtonStyle: ButtonStyle {
 struct AskView: View {
     @EnvironmentObject private var store: AppStore
     @State private var metric: Metric = .sleep
-    @State private var asked: Int? = nil
+    @State private var thread: [AskMessage] = []
+    @State private var thinking = false
     @State private var typed = ""
-    @State private var typedQuestion: String? = nil
     @FocusState private var typing: Bool
     var open: (Screen) -> Void
 
     private var draftQuestion: String { typed.trimmingCharacters(in: .whitespacesAndNewlines) }
 
+    /// Suggested questions not yet asked about the current metric. Question 1 (how adjustments change the numbers)
+    /// is not offered as a chip; a typed question about adjustments still reaches its answer.
+    private var remaining: [Int] {
+        [0, 2].filter { index in !thread.contains { $0.metric == metric && $0.question == index && $0.role == .user } }
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            PageTitle(kicker: "", title: "Ask Attune", detail: "Ask about patterns, adjustments, or what to try next.")
-            OverviewSelector(title: "Health metric", options: Metric.allCases,
-                             selection: Binding(get: { metric }, set: selectMetric),
-                             label: \.title, icon: \.icon)
-                .frame(maxWidth: 340)
+        ScrollViewReader { proxy in
+            VStack(alignment: .leading, spacing: 16) {
+                PageTitle(kicker: "", title: "Ask Attune", detail: "Ask anything about your health data.")
+                OverviewSelector(title: "Health metric", options: Metric.allCases,
+                                 selection: Binding(get: { metric }, set: selectMetric),
+                                 label: \.title, icon: \.icon, tint: \.tint)
+                    .frame(maxWidth: 340)
 
-            composer
+                VStack(alignment: .leading, spacing: 12) {
+                    AskBubble(message: AskMessage(role: .assistant, metric: metric,
+                                                  text: "Hi! I can help you read your \(metric.title.lowercased()) records. Ask me anything, or start with a question below."))
+                    ForEach(thread) { message in
+                        if message.role == .note {
+                            Text(message.text).font(.caption.weight(.semibold)).foregroundStyle(Theme.slate)
+                                .frame(maxWidth: .infinity).padding(.vertical, 2)
+                        } else {
+                            AskBubble(message: message) { open(.memory) }
+                        }
+                    }
+                    if thinking { TypingBubble() }
+                    if !thinking && !remaining.isEmpty {
+                        VStack(alignment: .leading, spacing: 7) {
+                            ForEach(remaining, id: \.self) { index in
+                                Button { ask(label(index), question: index) } label: {
+                                    Label(label(index), systemImage: "sparkles")
+                                        .font(.subheadline.weight(.medium)).foregroundStyle(Theme.blue)
+                                        .padding(.horizontal, 12).padding(.vertical, 8)
+                                        .background(Theme.mist, in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityHint("Asks Attune this question")
+                            }
+                        }
+                        .padding(.leading, 40)
+                    }
+                    Color.clear.frame(height: 1).id("end")
+                }
 
-            if let index = asked {
-                answer(for: index)
+                composer
             }
-
-            suggestions
+            .frame(maxWidth: 640)
+            .frame(maxWidth: .infinity)
+            .onChange(of: thread.count) { withAnimation { proxy.scrollTo("end", anchor: .bottom) } }
+            .onChange(of: thinking) { withAnimation { proxy.scrollTo("end", anchor: .bottom) } }
         }
-        .frame(maxWidth: 640)
-        .frame(maxWidth: .infinity)
+    }
+
+    /// How a suggested question reads for the current metric. With an adjustment in place, the stored answer to
+    /// "What could help" uses the context the person gave, so it needs no separate question.
+    private func label(_ index: Int) -> String {
+        let topic = metric.title.lowercased()
+        switch index {
+        case 0: return "How has my \(topic) been lately?"
+        case 1: return "How is my context changing my numbers?"
+        default: return "What could help my \(topic)?"
+        }
     }
 
     private var composer: some View {
@@ -644,118 +693,53 @@ struct AskView: View {
             Button(action: send) {
                 Image(systemName: "arrow.up").font(.body.weight(.semibold))
                     .foregroundStyle(draftQuestion.isEmpty ? Theme.slate : .white)
-                    .frame(width: 44, height: 44)
-                    .background(draftQuestion.isEmpty ? Theme.canvas : Theme.blue,
-                                in: RoundedRectangle(cornerRadius: 9))
+                    .frame(width: 40, height: 40)
+                    .background(draftQuestion.isEmpty ? Theme.canvas : Theme.blue, in: Circle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Send question")
-            .disabled(draftQuestion.isEmpty)
+            .disabled(draftQuestion.isEmpty || thinking)
         }
-        .padding(.leading, 14)
+        .padding(.leading, 16)
         .padding(.trailing, 6)
         .padding(.vertical, 6)
-        .background(.white, in: RoundedRectangle(cornerRadius: 13))
+        .background(.white, in: Capsule())
         .overlay {
-            RoundedRectangle(cornerRadius: 13)
-                .strokeBorder(typing ? Theme.blue : Theme.edge, lineWidth: typing ? 2 : 1)
-                .allowsHitTesting(false)
+            Capsule().strokeBorder(typing ? Theme.blue : Theme.edge, lineWidth: typing ? 2 : 1).allowsHitTesting(false)
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Question composer")
     }
 
-    private var suggestions: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Eyebrow(title: "Suggested questions")
-            VStack(spacing: 0) {
-                ForEach(AskAnswer.questions.indices, id: \.self) { index in
-                    if index > 0 { Divider().padding(.horizontal, 12) }
-                    Button {
-                        asked = index
-                        typedQuestion = nil
-                        typing = false
-                    } label: {
-                        let selected = asked == index && typedQuestion == nil
-                        HStack(spacing: 12) {
-                            Text(AskAnswer.questions[index])
-                                .font(.subheadline.weight(selected ? .semibold : .medium))
-                                .multilineTextAlignment(.leading)
-                            Spacer(minLength: 4)
-                            Image(systemName: selected ? "checkmark" : "chevron.right")
-                                .font(.caption.weight(.semibold))
-                                .accessibilityHidden(true)
-                        }
-                        .foregroundStyle(selected ? Theme.blue : Theme.ink)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 9)
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(asked == index && typedQuestion == nil ? .isSelected : [])
-                }
-            }
-            .background(.white, in: RoundedRectangle(cornerRadius: 12))
-            .overlay {
-                RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.edge).allowsHitTesting(false)
-            }
-        }
-    }
-
-    private func answer(for index: Int) -> some View {
-        let matchedQuestion = AskAnswer.questions.indices.contains(index) ? AskAnswer.questions[index] : nil
-        let ai = matchedQuestion == nil ? nil : AskAnswer.lookup(store.ledger, metric, index)
-        return Card {
-            Text(typedQuestion ?? matchedQuestion ?? "")
-                .font(.headline)
-                .accessibilityAddTraits(.isHeader)
-
-            if let typedQuestion, let matchedQuestion, typedQuestion != matchedQuestion {
-                Text("Closest supported question: " + matchedQuestion)
-                    .font(.caption).foregroundStyle(Theme.slate)
-            }
-
-            Text(ai?.text ?? fallback(index))
-                .font(.body)
-                .foregroundStyle(Theme.ink)
-                .fixedSize(horizontal: false, vertical: true)
-
-            HStack {
-                Text(ai == nil ? "Rule-based" : AIUnderstanding.label)
-                    .font(.caption)
-                    .foregroundStyle(Theme.slate)
-                Spacer(minLength: 8)
-                if index == 1 {
-                    Button { open(.memory) } label: {
-                        Label("View adjustments", systemImage: "arrow.right")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(Theme.blue)
-                            .padding(.vertical, 6)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-        }
-    }
-
     private func selectMetric(_ next: Metric) {
         guard next != metric else { return }
         metric = next
-        asked = nil
-        typedQuestion = nil
+        if !thread.isEmpty { thread.append(AskMessage(role: .note, metric: next, text: "Now asking about " + next.title)) }
     }
 
     private func send() {
         let question = draftQuestion
-        guard !question.isEmpty else { return }
+        guard !question.isEmpty, !thinking else { return }
         let match = AskAnswer.match(question)
-        if let chosen = match.metric { metric = chosen }
-        typedQuestion = question
-        asked = match.question ?? -1
+        if let chosen = match.metric { selectMetric(chosen) }
         typed = ""
         typing = false
+        ask(question, question: match.question ?? -1, typed: true)
+    }
+
+    /// Adds the person's message, shows Attune typing for a moment, then the stored answer for this exact state.
+    private func ask(_ text: String, question index: Int, typed: Bool = false) {
+        thread.append(AskMessage(role: .user, metric: metric, question: index, text: text))
+        let ai = AskAnswer.questions.indices.contains(index) ? AskAnswer.lookup(store.ledger, metric, index) : nil
+        let closest = typed && AskAnswer.questions.indices.contains(index) ? label(index) : nil
+        let reply = AskMessage(role: .assistant, metric: metric, question: index, text: ai?.text ?? fallback(index),
+                               source: ai == nil ? "Rule-based" : AIUnderstanding.label, closest: closest)
+        thinking = true
+        Task {
+            try? await Task.sleep(for: .milliseconds(900))
+            thread.append(reply)
+            thinking = false
+        }
     }
 
     /// Used when the current day or adjustments have no pre-generated answer.
@@ -766,7 +750,7 @@ struct AskView: View {
         let usual = store.ledger.usual(metric), raw = store.ledger.usual(metric, raw: true)
         switch index {
         case -1:
-            return "I can answer what stands out this month, how your adjustments change things, or what to try next. Try asking about one of those."
+            return "I can tell you how your \(metric.title.lowercased()) has been lately, how your context changes your numbers, or what could help. Try asking about one of those."
         case 0:
             return "This month has \(counts.raw) unusual records in the original logs and \(counts.counted) still counted. \(metric.rule)"
         case 1:
@@ -809,9 +793,105 @@ struct ProfileView: View {
         }
         Card {
             Eyebrow(title: "Data and privacy")
-            Text("Fictional records, stored on this device. Claude Opus 5.5 read the example explanations and wrote the Ask Attune answers in advance; anything else uses rule-based text. Your exact wording is kept only if you choose.")
+            Text("Fictional records, stored on this device. An AI assistant (Claude Opus 5.5) read the example explanations and wrote the Ask Attune answers in advance; anything else uses rule-based text. Your exact wording is kept only if you choose.")
                 .font(.caption).foregroundStyle(Theme.slate).padding(.vertical, 5)
             ActionButton(title: "Demo controls", icon: "calendar", secondary: true) { open(.demo) }
         }
+    }
+}
+
+
+extension Metric {
+    /// The category colour used for this metric everywhere in the app.
+    var tint: Color { Theme.metric(self) }
+}
+
+
+struct AskMessage: Identifiable, Equatable {
+    enum Role { case user, assistant, note }
+    let id = UUID()
+    var role: Role
+    var metric: Metric
+    var question: Int? = nil
+    var text: String
+    /// "AI Assistant" or "Rule-based" for answers; nil for the greeting.
+    var source: String? = nil
+    /// For typed questions, the suggested question whose answer is shown.
+    var closest: String? = nil
+}
+
+private struct AskBubble: View {
+    var message: AskMessage
+    var openMemory: (() -> Void)? = nil
+
+    var body: some View {
+        if message.role == .user {
+            HStack {
+                Spacer(minLength: 50)
+                Text(message.text).font(.subheadline).foregroundStyle(.white)
+                    .padding(.horizontal, 14).padding(.vertical, 10)
+                    .background(Theme.blue, in: RoundedRectangle(cornerRadius: 18))
+            }
+            .accessibilityLabel("You: " + message.text)
+        } else {
+            HStack(alignment: .top, spacing: 8) {
+                AskAvatar()
+                VStack(alignment: .leading, spacing: 7) {
+                    if let closest = message.closest {
+                        Text("Answering: " + closest).font(.caption).foregroundStyle(Theme.slate)
+                    }
+                    Text(message.text).font(.subheadline).foregroundStyle(Theme.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if message.source != nil || message.question == 1 {
+                        HStack {
+                            if let source = message.source {
+                                Text(source).font(.caption2.weight(.semibold)).foregroundStyle(Theme.slate)
+                            }
+                            Spacer(minLength: 6)
+                            if message.question == 1, let openMemory {
+                                Button("View adjustments", action: openMemory).font(.caption.weight(.semibold))
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 14).padding(.vertical, 11)
+                .background(.white, in: RoundedRectangle(cornerRadius: 18))
+                .overlay { RoundedRectangle(cornerRadius: 18).strokeBorder(Theme.edge).allowsHitTesting(false) }
+                Spacer(minLength: 24)
+            }
+            .accessibilityElement(children: .combine)
+        }
+    }
+}
+
+private struct AskAvatar: View {
+    var body: some View {
+        Image(systemName: "sparkles").font(.caption.weight(.semibold)).foregroundStyle(.white)
+            .frame(width: 30, height: 30).background(Theme.blue, in: Circle())
+            .accessibilityHidden(true)
+    }
+}
+
+/// Shown for a moment before an answer appears. Answers are stored, so this is a presentation delay only.
+private struct TypingBubble: View {
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            AskAvatar()
+            TimelineView(.animation) { context in
+                let phase = context.date.timeIntervalSinceReferenceDate * 3
+                HStack(spacing: 5) {
+                    ForEach(0..<3) { i in
+                        Circle().fill(Theme.slate)
+                            .frame(width: 7, height: 7)
+                            .opacity(0.3 + 0.7 * max(0, sin(phase - Double(i) * 0.8)))
+                    }
+                }
+                .padding(.horizontal, 16).padding(.vertical, 14)
+                .background(.white, in: RoundedRectangle(cornerRadius: 18))
+                .overlay { RoundedRectangle(cornerRadius: 18).strokeBorder(Theme.edge) }
+            }
+            Spacer()
+        }
+        .accessibilityLabel("Attune is typing")
     }
 }
